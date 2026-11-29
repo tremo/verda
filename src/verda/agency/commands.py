@@ -171,6 +171,19 @@ def run(args):
         for resource in args.resume or []:
             was = olive.resume_channel(resource)
             print(f'{resource}: kanal durdurması kaldırıldı' + (f" (durmuştu: {was['reason']})" if was else ' (yoktu)'))
+        import fcntl
+        lock = open(Path('.local') / f'regions.daily-{args.region}.lock', 'w')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)      # one round at a time: a nightly run never doubles a long one still going
+        except BlockingIOError:
+            print('Önceki zeytinlik turu hâlâ sürüyor; bu tur atlandı.')
+            return 0
+        import os, subprocess
+        others = [p for p in subprocess.run(['pgrep', '-f', 'verda agency-region-daily'], capture_output=True, text=True).stdout.split()
+                  if p.isdigit() and int(p) != os.getpid()]
+        if others:                                              # a round started before this lock existed
+            print('Önceki zeytinlik turu hâlâ sürüyor; bu tur atlandı.')
+            return 0
         result = olive.daily(args.region, store, road_cap=olive.DAILY_ROAD if args.road is None else args.road)
         top = result.pop('top')
         print(json.dumps(result, ensure_ascii=False))

@@ -201,14 +201,27 @@ FORM = ('<html><form id="kc-form-login" action="https://giris.csb.gov.tr/auth/re
         'method="post"><input name="username"><input name="password" type="password"><input name="credentialId"></form></html>')
 
 
+def _jwt(exp):
+    import base64
+    part = base64.urlsafe_b64encode(json.dumps({'exp': exp}).encode()).decode().rstrip('=')
+    return f'h.{part}.s'
+
+
+APP_KEY = _jwt(5000)
+
+
 class FakeLogin:
     """Stands in for urllib's opener: the form page, then the answer to the posted form."""
-    def __init__(self, answer, form=FORM):
+    def __init__(self, answer, form=FORM, exchange=None):
         self.answer, self.form, self.posted = answer, form, []
+        self.exchange = exchange if exchange is not None else {'hasError': False, 'data': APP_KEY}
 
     def open(self, request, timeout=None):
         if request.data is None:
             return io.BytesIO(self.form.encode())
+        if request.full_url == says.EXCHANGE_URL:
+            self.exchanged = json.loads(request.data)
+            return io.BytesIO(json.dumps(self.exchange).encode())
         self.posted.append((request.full_url, dict(urllib.parse.parse_qsl(request.data.decode()))))
         if isinstance(self.answer, str) and self.answer.startswith('https://'):
             raise urllib.error.HTTPError(request.full_url, 302, 'Found', {'Location': self.answer}, None)
@@ -224,7 +237,8 @@ def env(tmp_path, text='SAYS_USERNAME=owner@example.com\nSAYS_PASSWORD="s3cret"\
 def test_the_owners_account_signs_in_and_only_the_login_form_receives_it(tmp_path):
     fake = FakeLogin('https://says.csb.gov.tr/#state=x&access_token=TOKEN1&token_type=bearer&expires_in=300')
     got = says.login(env(tmp_path), now=1000.0, opener=fake)
-    assert got == {'access_token': 'TOKEN1', 'expires_at': 1000.0 + 300 - 30}
+    assert fake.exchanged == {'token': 'TOKEN1'}                                   # the login is traded for SAYS's own key
+    assert got == {'access_token': APP_KEY, 'expires_at': 5000 - 60}
     url, form = fake.posted[0]
     assert urllib.parse.urlparse(url).hostname == 'giris.csb.gov.tr'
     assert form['username'] == 'owner@example.com' and form['password'] == 's3cret'
@@ -332,3 +346,9 @@ def test_telegram_writes_the_zone_in_red():
     row = lambda conditions: _row({'listing_id': '1000000101', 'conditions': conditions})
     assert '🔴' in telegram.card(row(['natural_sit_protected_zone']))
     assert '🔴' not in telegram.card(row(['natural_sit_second_degree']))
+
+
+def test_a_refused_exchange_stops_for_the_owner(tmp_path):
+    good = 'https://says.csb.gov.tr/#access_token=T&expires_in=300'
+    with pytest.raises(says.LoginStopped, match='says_exchange_refused'):
+        says.login(env(tmp_path), opener=FakeLogin(good, exchange={'hasError': True, 'message': 'x', 'data': None}))

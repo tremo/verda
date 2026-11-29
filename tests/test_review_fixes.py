@@ -247,9 +247,11 @@ def test_the_sit_map_answering_401_stops_the_source_instead_of_failing_every_lis
         def urlopen(request, timeout=0):
             raise urllib.error.HTTPError(request.full_url, code, 'x', {}, io.BytesIO(b''))
         return urlopen
-    for code in (401, 403, 429):
+    monkeypatch.setattr(says, 'ENV_FILE', says.Path('/nonexistent/says.env'))       # no account configured
+    monkeypatch.setattr(says, 'TOKEN_FILE', says.Path('/nonexistent/says-session.json'))
+    for code, reason in ((401, 'says_login_not_configured'), (403, 'says_http_403'), (429, 'says_http_429')):
         monkeypatch.setattr(says.urllib.request, 'urlopen', answer(code))
-        with pytest.raises(ResourceBlocked, match=f'says_http_{code}'):
+        with pytest.raises(ResourceBlocked, match=reason):
             says._get('https://example.test/layer')
     monkeypatch.setattr(says.urllib.request, 'urlopen', answer(500))
     with pytest.raises(urllib.error.HTTPError):                                  # a server error is not a block

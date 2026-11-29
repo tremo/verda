@@ -32,6 +32,7 @@ REGIONS = {
         'min_area_m2': 20_000,
         'elevation_m': (200, 450),          # memecik quality band; 150-550 still counts in part
         'elevation_soft_m': (150, 550),
+        'bbox': '27.10,37.05,28.30,37.85',  # lon/lat box of the five towns, for the ministry's sit layer (says.region_check)
     },
 }
 

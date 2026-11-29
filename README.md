@@ -206,6 +206,23 @@ Görevlerin sonucu doğrudan resmî kanıt veya uygunluk kararı sayılmaz. Alan
 
 ### Çalışan çekirdek
 
+### Bakanlığın sit haritası (SAYS) girişi
+
+Sit katmanı 23 Ekim 2026'dan beri yalnız giriş yapmış kullanıcıya açık. Verda, Bakanlığın kendi giriş sayfasındaki kullanıcı adı/şifre formuyla (giris.csb.gov.tr, e-Devlet değil) sahibinin ÇŞİDB hesabıyla girer. Hesap bilgisi yalnız `.local/says.env` dosyasındadır, Git'e girmez:
+
+```
+SAYS_USERNAME=...
+SAYS_PASSWORD=...
+```
+
+Dosya `chmod 600` olmalı. Şifre yalnız giriş formuna gönderilir; oturum süresi bitene dek `.local/says-session.json` dosyasında (600) tutulur. Kod, captcha veya başka bir ekran çıkarsa giriş durur ve sahibine bildirilir; etrafından dolaşılmaz. Denemek ve 401 yüzünden durmuş kaynağı yeniden açmak için:
+
+```
+.venv/bin/verda agency-says-login --resume
+```
+
+Bölge ilanları (Latmos) için: `.venv/bin/verda agency-region-sit --region latmos`.
+
 Yeni durum `.local/agency.sqlite` dosyasındadır. Eski arşiv ve önceki workflow veritabanları aynen korunur. `agency-init` tekrar çalıştırılabilir; şema v1→v2→v3 yükseltmesi işlemseldir. v3 görev yürütücüsü durum bildirimlerini ekler. Yedeklerde üç veritabanı da bulunmalıdır.
 
 - Kalıcı gelen işler kuyruğu, öncelik, atomik sahiplenme, agent başına tek karar turu.

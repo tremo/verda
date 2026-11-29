@@ -131,7 +131,7 @@ def closed_source_store(tmp_path, features, calls):
         os.utime(says.layer_path(store), (SAVED_AT, SAVED_AT))
     with store.transaction() as con:
         con.execute("INSERT OR IGNORE INTO resources(key) VALUES('says')")
-        con.execute("UPDATE resources SET halted='says_http_401' WHERE key='says'")
+        con.execute("INSERT OR REPLACE INTO resources(key, halted) VALUES('says', 'says_http_401')")
         con.execute("INSERT INTO source_incidents(id,resource,mode,reason,state,created_at) VALUES('inc-says','says','local','says_http_401','open',100.0)")
     return store, registry
 
@@ -185,3 +185,130 @@ def test_a_closed_sit_source_with_a_copy_is_information_not_an_alarm(tmp_path):
     says.layer_path(store).unlink()                                       # no copy: the stop is the user's concern again
     item = next(i for i in attention(store, now=SAVED_AT + 17 * 86400, queue={'skipped_ids': {}})['items'] if i['key'] == 'incident:inc-says')
     assert item['kind'] == 'source_blocked' and item['severity'] == 'action'
+
+
+# ---- signing in to the ministry's map with the owner's CSB account (synthetic login service; no network) ----------------------------
+
+import io
+import urllib.error
+
+import pytest
+
+FORM = ('<html><form id="kc-form-login" action="https://giris.csb.gov.tr/auth/realms/CSB/login-actions/authenticate?session_code=a&amp;tab_id=b" '
+        'method="post"><input name="username"><input name="password" type="password"><input name="credentialId"></form></html>')
+
+
+class FakeLogin:
+    """Stands in for urllib's opener: the form page, then the answer to the posted form."""
+    def __init__(self, answer, form=FORM):
+        self.answer, self.form, self.posted = answer, form, []
+
+    def open(self, request, timeout=None):
+        if request.data is None:
+            return io.BytesIO(self.form.encode())
+        self.posted.append((request.full_url, dict(urllib.parse.parse_qsl(request.data.decode()))))
+        if isinstance(self.answer, str) and self.answer.startswith('https://'):
+            raise urllib.error.HTTPError(request.full_url, 302, 'Found', {'Location': self.answer}, None)
+        return io.BytesIO(self.answer.encode())
+
+
+def env(tmp_path, text='SAYS_USERNAME=owner@example.com\nSAYS_PASSWORD="s3cret"\n'):
+    path = tmp_path / 'says.env'
+    path.write_text(text)
+    return path
+
+
+def test_the_owners_account_signs_in_and_only_the_login_form_receives_it(tmp_path):
+    fake = FakeLogin('https://says.csb.gov.tr/#state=x&access_token=TOKEN1&token_type=bearer&expires_in=300')
+    got = says.login(env(tmp_path), now=1000.0, opener=fake)
+    assert got == {'access_token': 'TOKEN1', 'expires_at': 1000.0 + 300 - 30}
+    url, form = fake.posted[0]
+    assert urllib.parse.urlparse(url).hostname == 'giris.csb.gov.tr'
+    assert form['username'] == 'owner@example.com' and form['password'] == 's3cret'
+
+
+def test_a_login_that_is_not_the_plain_form_stops_for_the_owner(tmp_path):
+    with pytest.raises(says.LoginStopped, match='says_login_not_configured'):
+        says.login(tmp_path / 'missing.env', opener=FakeLogin('x'))
+    with pytest.raises(says.LoginStopped, match='says_login_rejected'):          # the form came back: wrong password
+        says.login(env(tmp_path), opener=FakeLogin('<form id="kc-form-login" action="https://giris.csb.gov.tr/x">Invalid username or password</form>'))
+    with pytest.raises(says.LoginStopped, match='says_login_needs_person'):      # a one-time code asked after the password
+        says.login(env(tmp_path), opener=FakeLogin('<form action="https://giris.csb.gov.tr/x"><input name="otp"></form>'))
+    with pytest.raises(says.LoginStopped, match='says_login_form_changed'):      # a captcha on the form itself, or a form posting elsewhere
+        says.login(env(tmp_path), opener=FakeLogin('x', form=FORM.replace('</form>', '<div class="g-recaptcha"></div></form>')))
+    with pytest.raises(says.LoginStopped, match='says_login_form_changed'):
+        says.login(env(tmp_path), opener=FakeLogin('x', form=FORM.replace('giris.csb.gov.tr', 'evil.example')))
+
+
+def test_the_session_is_kept_privately_until_it_runs_out(tmp_path):
+    calls = []
+    def sign_in(env_file, now):
+        calls.append(now)
+        return {'access_token': f'T{len(calls)}', 'expires_at': now + 100}
+    token_file = tmp_path / 'session.json'
+    assert says.session(env(tmp_path), token_file, now=0, sign_in=sign_in)['access_token'] == 'T1'
+    assert says.session(env(tmp_path), token_file, now=50, sign_in=sign_in)['access_token'] == 'T1'     # still valid: no new login
+    assert says.session(env(tmp_path), token_file, now=150, sign_in=sign_in)['access_token'] == 'T2'    # ran out: signs in again
+    assert oct(token_file.stat().st_mode & 0o777) == '0o600'
+    assert says.session(tmp_path / 'none.env', tmp_path / 'other.json', now=0, sign_in=sign_in) is None
+
+
+def test_a_refused_session_is_renewed_once_then_the_source_stops(tmp_path):
+    sessions, tokens = iter([{'access_token': 'OLD'}, {'access_token': 'NEW'}]), []
+    def current(env_file, token_file, fresh=False):
+        return next(sessions)
+    def get(url, timeout, token):
+        tokens.append(token)
+        if token == 'OLD':
+            raise urllib.error.HTTPError(url, 401, 'Unauthorized', {}, None)
+        return b'{"features": []}'
+    assert says._get('u', get=get, current=current) == b'{"features": []}' and tokens == ['OLD', 'NEW']
+    def always_401(url, timeout, token):
+        raise urllib.error.HTTPError(url, 401, 'Unauthorized', {}, None)
+    with pytest.raises(says.ResourceBlocked, match='says_http_401'):
+        says._get('u', get=always_401, current=lambda *a, **k: {'access_token': 'X'})
+    with pytest.raises(says.ResourceBlocked, match='says_login_not_configured'):
+        says._get('u', get=always_401, current=lambda *a, **k: None)
+    def slow_down(url, timeout, token):
+        raise urllib.error.HTTPError(url, 429, 'Too Many Requests', {}, None)
+    with pytest.raises(says.ResourceBlocked, match='says_http_429'):              # a 429 is never retried
+        says._get('u', get=slow_down, current=lambda *a, **k: {'access_token': 'X'})
+
+
+def test_a_region_is_checked_on_the_parcel_centre_and_kept_in_its_own_store(tmp_path):
+    import sqlite3
+    from verda.agency import regions
+    db = regions.region_db(tmp_path / 'regions.sqlite')
+    for lid, centre in (('111', [36.75, 27.55]), ('222', [37.5, 28.0])):
+        db.execute('INSERT INTO listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid, json.dumps({'centre': centre})))
+    db.commit()
+    layer = layer_of(area('1.Derece Doğal Sit Alanı'))
+    got = says.region_check('latmos', db=db, cache_dir=tmp_path, now=10.0, fetch=lambda url: json.dumps(layer).encode())
+    assert got['checked'] == 2 and got['in_area'] == [('111', ['1.Derece Doğal Sit Alanı'])]
+    land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='222'").fetchone()['land'])
+    assert land['says'] == {'checked_at': 10.0, 'method': 'parcel_centre', 'areas': []}
+
+
+def test_the_owners_login_check_reports_without_showing_the_secret_and_reopens_only_when_asked(tmp_path, monkeypatch, capsys):
+    from verda.agency import commands
+    from test_facts import python_listing_store as make
+    store, _ = make(tmp_path, [listing_payload()])
+    monkeypatch.setattr(says, 'ENV_FILE', env(tmp_path))
+    monkeypatch.setattr(says, 'TOKEN_FILE', tmp_path / 'session.json')
+    with store.transaction() as con:
+        con.execute("INSERT INTO source_incidents(id,resource,mode,reason,state,created_at) VALUES('i1','says','local','says_http_401','open',1)")
+        con.execute("INSERT OR REPLACE INTO resources(key, halted) VALUES('says', 'says_http_401')")
+    login = lambda env_file, now: {'access_token': 'SECRET-TOKEN', 'expires_at': 9e12}
+    layer = json.dumps(layer_of(area('2.Derece Doğal Sit Alanı'))).encode()
+    assert commands.says_login(store, login=login, fetch=lambda url: layer) == 0
+    assert stopped(store) == 'says_http_401'                                       # without --resume nothing is reopened
+    assert commands.says_login(store, resume=True, login=login, fetch=lambda url: layer) == 0
+    assert stopped(store) is None
+    out = capsys.readouterr().out
+    assert '1 alan okundu' in out and 'SECRET' not in out and 's3cret' not in out
+
+
+def stopped(store):
+    with store.transaction() as con:
+        row = con.execute("SELECT halted FROM resources WHERE key='says'").fetchone()
+    return row['halted'] if row else None

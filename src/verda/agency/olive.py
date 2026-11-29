@@ -1,0 +1,437 @@
+"""The olive-grove research channel: what Verda knows about a region's listings, and a score for each, kept apart from Datça.
+
+Everything here reads and writes the region store (`.local/regions.sqlite`, agency/regions.py) only. Nothing reaches the Datça agency store,
+its ranking, its decisions or its messages.
+
+Three steps, each read-only toward the outside:
+  enrich  - the listing's parcel from TKGM (official area, kind, tree count, outline) and its terrain (elevation, slope, aspect);
+  climate - the 2041-2050 climate at the parcel from Open-Meteo's climate projections (CMIP6 high-resolution models), one request per
+            0.25 degree cell, kept on disk, temperatures corrected from the model cell's elevation to the parcel's own;
+  score   - points out of 100 from olive-criteria.json; what is not known yet is listed, never guessed.
+A block (TKGM or Open-Meteo saying slow down) stops the step; nothing is tried around it.
+"""
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from statistics import median
+
+from verda.agency.registry import ResourceBlocked
+
+CRITERIA = Path(__file__).with_name('olive-criteria.json')
+CLIMATE_URL = 'https://climate-api.open-meteo.com/v1/climate'
+MODELS = ('EC_Earth3P_HR', 'MPI_ESM1_2_XR')
+PERIOD = ('2041-01-01', '2050-12-31')
+DAILY = ('temperature_2m_max', 'temperature_2m_min', 'precipitation_sum', 'et0_fao_evapotranspiration_sum')
+LAPSE = 0.0065                     # °C per metre: the model cell's temperature moved to the parcel's elevation
+CELL = 0.25                        # degrees; the models are ~25 km, so parcels in one cell share one request (and the free daily quota)
+USER_AGENT = 'verda-research'
+DONUM = 1000.0
+NORTH_FACES = {'kuzey', 'kuzeydoğu', 'kuzeybatı'}
+SIDE_FACES = {'doğu', 'batı'}
+
+
+def criteria(path=None):
+    return json.loads(Path(path or CRITERIA).read_text())
+
+
+# ---- the tree count TKGM writes in the parcel's kind ("Bin Elli Üç Ağaçlı Zeytinlik", "185 Ağaçlı Zeytinlik") ---------------------------
+
+_ONES = {'bir': 1, 'iki': 2, 'üç': 3, 'dört': 4, 'beş': 5, 'altı': 6, 'yedi': 7, 'sekiz': 8, 'dokuz': 9}
+_TENS = {'on': 10, 'yirmi': 20, 'otuz': 30, 'kırk': 40, 'elli': 50, 'altmış': 60, 'yetmiş': 70, 'seksen': 80, 'doksan': 90}
+_WORDS = sorted([*_ONES, *_TENS, 'yüz', 'bin'], key=len, reverse=True)
+
+
+def _words_number(text):
+    """Turkish number words, written apart or together ("Üçyüzelli", "İki Yüz") -> int, or None when anything else is in the way."""
+    rest, tokens = text.replace('İ', 'i').replace('I', 'ı').lower().replace(' ', ''), []
+    while rest:
+        word = next((w for w in _WORDS if rest.startswith(w)), None)
+        if word is None:
+            return None
+        tokens.append(word)
+        rest = rest[len(word):]
+    total = current = 0
+    for word in tokens:
+        if word == 'bin':
+            total += (current or 1) * 1000
+            current = 0
+        elif word == 'yüz':
+            current = (current or 1) * 100
+        else:
+            current += _ONES.get(word) or _TENS[word]
+    return total + current or None
+
+
+def tree_count(kind):
+    match = re.match(r'\s*(.+?)\s+ağaçlı\b', str(kind or ''), re.IGNORECASE)
+    if not match:
+        return None
+    head = match.group(1).strip()
+    return int(head) if head.isdigit() else _words_number(head)
+
+
+# ---- enrich: TKGM parcel and terrain for listings that have a detail and no land yet ---------------------------------------------------
+
+def _parcel_args(detail, card):
+    attrs = (detail or {}).get('attributes') or {}
+    neighborhood = (detail or {}).get('neighborhood') or ((card or {}).get('neighborhood') or '').split('\n')[-1]
+    ada, parsel = str(attrs.get('ada no') or '').strip(), str(attrs.get('parsel no') or '').strip()
+    if not parsel.isdigit() or not neighborhood:
+        return None
+    return {'neighborhood': neighborhood, 'ada': ada if ada.isdigit() else None, 'parsel': parsel}
+
+
+def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time, limit=None):
+    """-> {'enriched': n, 'stopped': reason or None}. A listing is done once; it is done again when its detail was read after its land."""
+    from verda.agency import regions
+    from verda.agency import terrain as terrain_mod
+    from verda.agency.tkgm import TkgmClient
+    spec = regions.region(region_key)
+    db = db or regions.region_db()
+    terrain = terrain or terrain_mod.of_ring
+    clients = {}
+    def client(town):
+        province, district = spec['admin'][town]
+        if town not in clients:
+            clients[town] = (client_for or (lambda p, d: TkgmClient(cache_path=Path('.local') / f'regions.tkgm-{d}.json', province=p, district=d)))(province, district)
+        return clients[town]
+    rows = db.execute('''SELECT listing_id, town, card, detail FROM listings WHERE region=? AND gone=0 AND detail IS NOT NULL
+                         AND (land IS NULL OR land_at < detail_at) ORDER BY first_seen''', (region_key,)).fetchall()
+    done, stopped = 0, None
+    for row in rows[:limit]:
+        detail, card = json.loads(row['detail']), json.loads(row['card'] or '{}')
+        args = _parcel_args(detail, card)
+        land = {'checked_at': now()}
+        try:
+            if args is None:
+                land['tkgm'] = 'no_parcel'
+            else:
+                tk = client(row['town'])
+                if args['ada'] is None:
+                    found = tk.lookup_ada_unstated({'neighborhood': args['neighborhood'], 'parsel_no': args['parsel']}, card.get('area_m2'))
+                else:
+                    found = tk.lookup({'neighborhood': args['neighborhood'], 'parcel_key': f"{args['ada']}/{args['parsel']}"})
+                land.update(_land_from(found, terrain))
+        except ResourceBlocked as blocked:
+            stopped = str(blocked)
+            break
+        except ValueError as error:
+            land['tkgm'] = f'error:ValueError:{str(error)[:90]}'
+        db.execute('UPDATE listings SET land=?, land_at=? WHERE region=? AND listing_id=?',
+                   (json.dumps(land, ensure_ascii=False), land['checked_at'], region_key, row['listing_id']))
+        db.commit()
+        done += 1
+    return {'enriched': done, 'waiting': max(0, len(rows) - done), 'stopped': stopped}
+
+
+def _land_from(found, terrain):
+    from verda.agency import terrain as terrain_mod
+    if not found.get('found'):
+        return {'tkgm': 'not_found', **({'parcel_url': found['parcel_url']} if found.get('parcel_url') else {})}
+    geometry = found.get('geometry') or {}
+    ring = geometry.get('ring')
+    out = {'tkgm': 'found', 'parcel_url': found['parcel_url'], 'parcel_key': found['parcel_key'], 'official_area_m2': found['official_area_m2'],
+           'property_type': found.get('property_type'), 'raw_status': found.get('raw_status')}
+    if ring:
+        lon, lat = terrain_mod.centre(ring)
+        out['centre'] = [round(lat, 6), round(lon, 6)]
+        out['ring'] = ring
+        measured = terrain(ring)
+        if measured:
+            out['terrain'] = measured
+    elif geometry.get('centroid'):
+        lon, lat = geometry['centroid']
+        out['centre'] = [lat, lon]
+    return out
+
+
+# ---- climate: 2041-2050 at the parcel --------------------------------------------------------------------------------------------------
+
+def get_json(url, timeout=90):
+    request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code in {403, 429}:
+            raise ResourceBlocked(f'open_meteo_http_{error.code}') from None
+        raise
+
+
+def cell_of(lat, lon):
+    return round(round(lat / CELL) * CELL, 2), round(round(lon / CELL) * CELL, 2)
+
+
+def cell_url(lat, lon):
+    query = {'latitude': lat, 'longitude': lon, 'start_date': PERIOD[0], 'end_date': PERIOD[1], 'models': ','.join(MODELS), 'daily': ','.join(DAILY)}
+    return CLIMATE_URL + '?' + urllib.parse.urlencode(query)
+
+
+def chill_hours(tmin, tmax, low=0.0, high=7.2):
+    """Hours of one day between `low` and `high` °C, the day's temperature taken as rising and falling straight between its minimum and maximum."""
+    if tmax <= tmin:
+        return 24.0 if low <= tmin <= high else 0.0
+    return 24.0 * max(0.0, min(high, tmax) - max(low, tmin)) / (tmax - tmin)
+
+
+def metrics(daily, shift=0.0):
+    """Yearly means over the period and the models; `shift` (°C) is added to every temperature (cell elevation -> parcel elevation)."""
+    times = daily['time']
+    years = len({t[:4] for t in times}) or 1
+    per_model = []
+    for model in MODELS:
+        tx, tn = daily.get(f'temperature_2m_max_{model}'), daily.get(f'temperature_2m_min_{model}')
+        rain, et0 = daily.get(f'precipitation_sum_{model}'), daily.get(f'et0_fao_evapotranspiration_sum_{model}')
+        if not tx or not tn:
+            continue
+        m = {'heat40_days': 0, 'flower35_days': 0, 'frost_days': 0, 'chill_hours': 0.0, 'rain_mm': 0.0, 'et0_mm': 0.0}
+        for i, day in enumerate(times):
+            hi, lo = tx[i], tn[i]
+            if hi is None or lo is None:
+                continue
+            hi, lo, md = hi + shift, lo + shift, day[5:]
+            m['heat40_days'] += hi >= 40
+            m['flower35_days'] += hi >= 35 and '05-01' <= md <= '06-15'
+            m['frost_days'] += lo <= -7
+            if md >= '11-01' or md <= '02-28':
+                m['chill_hours'] += chill_hours(lo, hi)
+            m['rain_mm'] += (rain or [0] * len(times))[i] or 0
+            m['et0_mm'] += (et0 or [0] * len(times))[i] or 0
+        per_model.append({k: v / years for k, v in m.items()})
+    if not per_model:
+        return None
+    out = {k: round(sum(p[k] for p in per_model) / len(per_model), 1) for k in per_model[0]}
+    out['heat40_range'] = [round(min(p['heat40_days'] for p in per_model), 1), round(max(p['heat40_days'] for p in per_model), 1)]
+    out['water_balance_mm'] = round(out['rain_mm'] - out['et0_mm'])
+    out['models'] = len(per_model)
+    return out
+
+
+CLIMATE_CACHE = Path('.local/regions.climate.json')
+# Open-Meteo's free use counts a 10-year request as a few hundred calls against 5 000 an hour and 10 000 a day: one cell every 200 s
+# stays under the hourly line, and a run asks for at most 30 cells. The projections do not change, so a cell is fetched once, ever.
+CELL_DELAY = 200.0
+MAX_CELLS_PER_RUN = 30
+
+
+def _write(cache_path, cache):
+    tmp = cache_path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(cache))
+    tmp.replace(cache_path)
+
+
+def climate_blocked(cache_path=CLIMATE_CACHE):
+    cache_path = Path(cache_path)
+    return (json.loads(cache_path.read_text()) if cache_path.exists() else {}).get('_blocked')
+
+
+def resume_climate(cache_path=CLIMATE_CACHE):
+    """The owner's yes after a block: the next run may ask Open-Meteo again."""
+    cache_path = Path(cache_path)
+    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    was = cache.pop('_blocked', None)
+    _write(cache_path, cache)
+    return was
+
+
+class _Budget:
+    def __init__(self, cells=MAX_CELLS_PER_RUN):
+        self.left = cells
+
+
+def climate_at(lat, lon, elevation_m, *, cache_path=CLIMATE_CACHE, fetch=get_json, sleep=time.sleep, delay=CELL_DELAY, budget=None):
+    """2041-2050 metrics at a point; one model cell is fetched once and kept. A block is written down and every later call stops at it
+    until the owner resumes (resume_climate); nothing is asked meanwhile. None when the cell is not fetched in this run."""
+    cache_path = Path(cache_path)
+    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    clat, clon = cell_of(lat, lon)
+    key = f'{clat},{clon}'
+    if key not in cache:
+        if cache.get('_blocked'):
+            raise ResourceBlocked(cache['_blocked']['reason'])
+        if budget is not None and budget.left <= 0:
+            return None
+        if cache.get('_last_fetch_at'):
+            sleep(max(0.0, delay - (time.time() - cache['_last_fetch_at'])))
+        try:
+            payload = fetch(cell_url(clat, clon))
+        except ResourceBlocked as blocked:
+            cache['_blocked'] = {'reason': str(blocked), 'at': time.time()}
+            _write(cache_path, cache)
+            raise
+        cache[key] = {'elevation_m': payload.get('elevation'), 'daily': payload['daily'], 'fetched_at': time.time()}
+        cache['_last_fetch_at'] = time.time()
+        _write(cache_path, cache)
+        if budget is not None:
+            budget.left -= 1
+    cell = cache[key]
+    shift = 0.0
+    if elevation_m is not None and cell.get('elevation_m') is not None:
+        shift = (cell['elevation_m'] - elevation_m) * LAPSE
+    out = metrics(cell['daily'], shift)
+    if out:
+        out.update({'cell': key, 'cell_elevation_m': cell.get('elevation_m'), 'shift_c': round(shift, 2), 'period': '2041-2050'})
+    return out
+
+
+# ---- score ------------------------------------------------------------------------------------------------------------------------------
+
+def ramp(value, full, zero):
+    """1 at `full`, 0 at `zero`, straight between (either direction)."""
+    if value is None:
+        return None
+    if full == zero:
+        return 1.0 if value == full else 0.0
+    share = (value - zero) / (full - zero)
+    return max(0.0, min(1.0, share))
+
+
+def _part(parts, group, key, spec, share, shown, why=None):
+    parts.append({'group': group, 'key': key, 'label': spec['label'], 'max': spec['points'],
+                  'points': None if share is None else round(spec['points'] * share, 1), 'value': shown, **({'why': why} if why else {})})
+
+
+def _degree(status):
+    from verda.agency import says
+    return says._degree(status)
+
+
+def sale_area(card, land):
+    """-> (m² the sale is about, warning or None). The deed's area unless the listing names much less land: then a share of a larger
+    parcel is for sale, and the listing's own area is what the price buys."""
+    listed, official = card.get('area_m2'), land.get('official_area_m2')
+    if official and listed and listed < 0.9 * official:
+        return listed, f'tapu {official / DONUM:.0f} dönüm, ilan {listed / DONUM:.0f} dönüm: büyük parselde pay satılıyor olabilir'
+    return official or listed, None
+
+
+def score(row, spec, crit, climate, median_m2):
+    """-> {'total', 'parts', 'penalties', 'flags', 'unknown'}. A part whose value is not known gives no points and is listed under unknown."""
+    card, detail, land = row.get('card') or {}, row.get('detail') or {}, row.get('land') or {}
+    attrs = detail.get('attributes') or {}
+    terrain = land.get('terrain') or {}
+    parts, flags, unknown, penalties = [], [], [], []
+    for key, item in crit['climate'].items():
+        if key.startswith('_'):
+            continue
+        value = (climate or {}).get(key)
+        _part(parts, 'climate', key, item, ramp(value, item['full'], item['zero']), value)
+    area, share_note = sale_area(card, land)
+    if share_note:
+        flags.append({'tone': 'bad', 'text': share_note})
+    c = crit['land']
+    _part(parts, 'land', 'area_donum', c['area_donum'], ramp(area / DONUM if area else None, c['area_donum']['full'], c['area_donum']['zero']),
+          round(area / DONUM, 1) if area else None, None if land.get('official_area_m2') and not share_note else 'ilandaki alan')
+    trees = tree_count(land.get('property_type'))
+    density = round(trees / (land['official_area_m2'] / DONUM), 1) if trees and land.get('official_area_m2') else None
+    _part(parts, 'land', 'trees_per_donum', c['trees_per_donum'], ramp(density, c['trees_per_donum']['full'], c['trees_per_donum']['zero']),
+          density, f'{trees} ağaç' if trees else None)
+    _part(parts, 'land', 'slope_pct', c['slope_pct'], ramp(terrain.get('slope_pct'), c['slope_pct']['full'], c['slope_pct']['zero']), terrain.get('slope_pct'))
+    elevation = terrain.get('elevation_m')
+    band, soft = spec.get('elevation_m'), spec.get('elevation_soft_m')
+    share = None
+    if elevation is not None and band:
+        share = 1.0 if band[0] <= elevation <= band[1] else 0.5 if soft and soft[0] <= elevation <= soft[1] else 0.0
+    _part(parts, 'land', 'elevation', c['elevation'], share, elevation, f'{band[0]}-{band[1]} m' if band else None)
+    faces, hot = terrain.get('faces'), (climate or {}).get('heat40_days', 0) >= c['aspect']['hot_from_heat40_days']
+    share = None if terrain.get('slope_pct') is None else 1.0 if not faces or not hot else 1.0 if faces in NORTH_FACES else 0.5 if faces in SIDE_FACES else 0.0
+    _part(parts, 'land', 'aspect', c['aspect'], share, faces or ('düz' if terrain else None))
+    price, m2 = card.get('price_tl'), area
+    ratio = round(price / m2 / median_m2, 2) if price and m2 and median_m2 else None
+    item = crit['money']['price_ratio']
+    _part(parts, 'money', 'price_ratio', item, ramp(ratio, item['full'], item['zero']), ratio,
+          f'{round(price / m2)} TL/m², ortanca {round(median_m2)}' if ratio else None)
+    if price and spec.get('max_price_tl') and price > spec['max_price_tl']:
+        flags.append({'tone': 'bad', 'text': 'bütçe üstü'})
+    g = crit['legal']
+    deed = str(attrs.get('tapu durumu') or '').strip()
+    share = g['deed']['values'].get(deed.lower().replace('İ', 'i')) if deed else None
+    _part(parts, 'legal', 'deed', g['deed'], share, deed or None)
+    if deed and 'hisse' in deed.lower():
+        flags.append({'tone': 'bad', 'text': f'{deed}: ortaklı mülk'})
+    if land.get('tkgm') == 'found':
+        listed = card.get('area_m2')
+        matches = not listed or abs(listed - land['official_area_m2']) <= 0.1 * land['official_area_m2']
+        _part(parts, 'legal', 'tkgm', g['tkgm'], 1.0 if matches else 0.5, 'bulundu', None if matches else f'ilan {round(listed)} m², tapu {round(land["official_area_m2"])} m²')
+    else:
+        _part(parts, 'legal', 'tkgm', g['tkgm'], 0.0 if land.get('tkgm') else None, land.get('tkgm'))
+        if land.get('tkgm'):
+            flags.append({'tone': 'warn', 'text': 'parsel TKGM\'de doğrulanmadı'})
+    kind = str(land.get('property_type') or '').lower()
+    share = None if not kind else 1.0 if 'zeytin' in kind else 0.6 if any(k in kind for k in ('tarla', 'bağ', 'bahçe')) else 0.2
+    _part(parts, 'legal', 'kind', g['kind'], share, land.get('property_type'))
+    for area_hit in ((land.get('says') or {}).get('areas') or []):
+        degree = _degree(area_hit.get('status'))
+        cut = crit['sit_penalty'].get(degree or '', 0)
+        if cut:
+            penalties.append({'text': area_hit.get('status'), 'points': -cut})
+        if degree in ('first', 'zone'):
+            flags.append({'tone': 'bad', 'text': f"{area_hit.get('status')} · araştırılacak" + ('' if cut else ', elemedi')})
+    if not land.get('says'):
+        unknown.append('sit (bakanlık katmanıyla bakılmadı)')
+    district = spec.get('admin', {}).get(row.get('town'), (None, None))[1]
+    if district in crit.get('watch_districts', {}):
+        flags.append({'tone': 'warn', 'text': crit['watch_districts'][district]})
+    unknown += [p['label'] for p in parts if p['points'] is None]
+    unknown += crit.get('unknown', [])
+    total = sum(p['points'] or 0 for p in parts) + sum(p['points'] for p in penalties)
+    known = sum(p['max'] for p in parts if p['points'] is not None)
+    return {'total': round(max(0.0, total), 1), 'known_max': known, 'parts': parts, 'penalties': penalties, 'flags': flags, 'unknown': unknown}
+
+
+def _load(row):
+    return {'listing_id': row['listing_id'], 'town': row['town'], **{k: json.loads(row[k]) if row[k] else None for k in ('card', 'detail', 'land')}}
+
+
+def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
+    """Score every live listing of the region and keep the score with it. -> (rows sorted best first, stopped reason or None)."""
+    from verda.agency import regions
+    spec = regions.region(region_key)
+    db = db or regions.region_db()
+    crit = crit or criteria()
+    rows = [_load(r) for r in db.execute('SELECT listing_id, town, card, detail, land FROM listings WHERE region=? AND gone=0', (region_key,))]
+    per_m2 = [r['card']['price_tl'] / a for r in rows if r['card'] and r['card'].get('price_tl')
+              for a in [sale_area(r['card'], r['land'] or {})[0]] if a]
+    median_m2 = median(per_m2) if per_m2 else None
+    stopped, out, budget = climate_blocked() and climate_blocked()['reason'], [], _Budget()
+    for row in rows:
+        land = row['land'] or {}
+        clim = None
+        if land.get('centre'):
+            try:
+                clim = climate(land['centre'][0], land['centre'][1], (land.get('terrain') or {}).get('elevation_m'), budget=budget)
+            except ResourceBlocked as blocked:
+                stopped = str(blocked)
+        row['climate'] = clim
+        row['score'] = score(row, spec, crit, clim, median_m2)
+        db.execute('UPDATE listings SET score=?, score_at=? WHERE region=? AND listing_id=?',
+                   (json.dumps({**row['score'], 'climate': clim}, ensure_ascii=False), now(), region_key, row['listing_id']))
+        out.append(row)
+    db.commit()
+    out.sort(key=lambda r: -r['score']['total'])
+    return out, stopped
+
+
+def sahibinden_url(row):
+    url = (row.get('card') or {}).get('url')
+    return url if url and url.startswith('https://www.sahibinden.com/') else f"https://www.sahibinden.com/{row['listing_id']}"
+
+
+def line(i, row):
+    """One listing on one line, its TKGM and Sahibinden links with it."""
+    card, land, s = row.get('card') or {}, row.get('land') or {}, row['score']
+    place = ((row.get('detail') or {}).get('neighborhood') or (card.get('neighborhood') or '').split('\n')[-1]).replace(' Mh.', '')
+    area = sale_area(card, land)[0]
+    bits = [f"{i}. {s['total']:.0f}/100", f"{place} {land.get('parcel_key') or ''}".strip(), f'{area / DONUM:.1f} dönüm' if area else '?',
+            f"{card['price_tl'] / 1e6:.2f} M TL" if card.get('price_tl') else '?']
+    clim = row.get('climate') or {}
+    if clim:
+        bits.append(f"2040'lar: {clim['heat40_days']:.0f} gün ≥40 °C, {clim['rain_mm']:.0f} mm")
+    bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
+    bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
+    bits.append(f'Sahibinden {sahibinden_url(row)}')
+    return ' · '.join(bits)

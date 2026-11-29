@@ -235,6 +235,25 @@ Yeni durum `.local/agency.sqlite` dosyasındadır. Eski arşiv ve önceki workfl
 - Girdi bekleyen göreve cevap gelince devam etme. Araç çağrısı başlamışken worker kaybolursa belirsiz durum saklanır, kaynak durur; otomatik tekrar yapılmaz.
 - İşlem açıklaması, araç girdisi/çıktısı, görev devri, model sağlayıcısı, çağrı kimliği, kullanım ve prompt sürümü olaylara yazılır. Bunlar modelin iç düşünce kaydı değildir.
 
+### Zeytinlik araştırma kanalı (Datça'dan ayrı)
+
+Datça dışındaki aramalar (ilki Latmos) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
+
+```bash
+verda agency-region-scan --region latmos       # ilan kartları ve detaylar (çalışan servisler okur)
+verda agency-region-rank --region latmos --refresh   # yeni parseller (TKGM + arazi), sit katmanı, iklim, puan
+```
+
+Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dosyasındadır:
+- **İklim (35):** 2041-2050 projeksiyonu, Open-Meteo'nun CMIP6 yüksek çözünürlüklü iki modelinin ortalaması, parselin rakımına göre düzeltilmiş. Ölçüler: 40 °C üstü gün sayısı, çiçeklenmede 35 °C üstü gün, kış soğuklanması, don ve yağış.
+- **Arazi (30):** resmî alan, tapudaki ağaç sayısı, eğim, rakım bandı ve bakı.
+- **Fiyat (20):** m² fiyatının bölge ortancasına oranı.
+- **Hukuk (15):** tapu türü, TKGM eşleşmesi ve nitelik.
+
+Sit derecesi puan düşürür (1. derece -25, 2. derece -12, 3. derece -5). 2012 yönetmeliğinin bölgeleri yalnızca kırmızı yazılır, puan düşürmez. Hisseli tapu ve büyük bir parselde pay satışı kırmızı işaretlenir. Bilinmeyen bir değer puan vermez ve "bilinmiyor" listesine girer; tahmin edilmez.
+
+Open-Meteo bir hücreyi bir kez verir, cevap saklanır, istekler arasında 200 saniye beklenir. 429 gelirse durum kayda geçer ve sahibi `--resume-climate` diyene kadar yeniden sorulmaz.
+
 ### Başlatma ve görev verme
 
 ```bash

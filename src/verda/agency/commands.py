@@ -86,6 +86,15 @@ def add_commands(parser, commands):
     region_scan.add_argument('--no-details', action='store_true')
     says_login = commands.add_parser('agency-says-login', help="Sign in to the ministry's sit map with the account in .local/says.env and read the layer once")
     says_login.add_argument('--resume', action='store_true', help='When it works, reopen the sit source that a 401 had stopped')
+    enrich = commands.add_parser('agency-region-enrich', help="TKGM parcel and terrain for a region's listings (region store only)")
+    enrich.add_argument('--region', choices=['latmos'], default='latmos')
+    enrich.add_argument('--limit', type=int)
+    rank = commands.add_parser('agency-region-rank', help="Score a region's olive-grove listings (2041-2050 climate, land, price, deed, sit); prints best first")
+    rank.add_argument('--region', choices=['latmos'], default='latmos')
+    rank.add_argument('--top', type=int, default=15)
+    rank.add_argument('--refresh', action='store_true', help='First enrich new listings and check them against the sit layer')
+    rank.add_argument('--json', action='store_true')
+    rank.add_argument('--resume-climate', action='store_true', help="The owner's yes after Open-Meteo said slow down: ask it again (paced)")
     region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
     region_sit.add_argument('--region', choices=['latmos'], default='latmos')
     sync = commands.add_parser('agency-inbox-sync')
@@ -133,6 +142,12 @@ def run(args):
         result = says.region_check(args.region)
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return 0
+    if command == 'agency-region-enrich':
+        from verda.agency import olive
+        print(json.dumps(olive.enrich(args.region, limit=args.limit), ensure_ascii=False))
+        return 0
+    if command == 'agency-region-rank':
+        return region_rank(args)
     if command == 'agency-region-scan':
         from verda.agency import regions
         # Only submits and waits: the agency and browser services already running do the reads, one at a time, in Verda's own tab.
@@ -329,3 +344,33 @@ def _layer_url():
     from verda.agency import says
     return says.LAYER_URL + '?' + urlencode({'service': 'WFS', 'version': '1.0.0', 'request': 'GetFeature', 'typeName': says.LAYER,
                                              'outputFormat': 'application/json', 'srsName': 'EPSG:4326', 'bbox': says.BBOX + ',EPSG:4326'})
+
+
+def region_rank(args, *, enrich=None, sit=None, rank=None, out=print):
+    """The olive channel's list: (optionally) new parcels and sit first, then the score of every live listing, best first."""
+    from verda.agency import olive
+    from verda.agency.registry import ResourceBlocked
+    notes = []
+    if getattr(args, 'resume_climate', False):
+        was = olive.resume_climate()
+        notes.append('İklim kaynağı yeniden açıldı' + (f" (durmuştu: {was['reason']})" if was else ''))
+    if args.refresh:
+        result = (enrich or olive.enrich)(args.region)
+        notes.append(f"Yeni parsel: {result['enriched']}" + (f", durdu: {result['stopped']}" if result['stopped'] else ''))
+        try:
+            from verda.agency import says
+            checked = (sit or says.region_check)(args.region)
+            notes.append(f"Sit katmanı: {checked['checked']} parsel bakıldı")
+        except ResourceBlocked as blocked:
+            notes.append(f'Sit katmanına bakılamadı: {blocked}')
+    rows, stopped = (rank or olive.rank)(args.region)
+    if stopped:
+        notes.append(f'İklim verisi durdu: {stopped} (kalanlar iklimsiz puanlandı)')
+    if args.json:
+        out(json.dumps([{'listing_id': r['listing_id'], **r['score'], 'climate': r.get('climate')} for r in rows[:args.top]], ensure_ascii=False, indent=1))
+    else:
+        for note in notes:
+            out(note)
+        for i, row in enumerate(rows[:args.top], 1):
+            out(olive.line(i, row))
+    return 0

@@ -37,6 +37,7 @@ LOGIN_HOST = 'giris.csb.gov.tr'
 AUTH_URL = f'https://{LOGIN_HOST}/auth/realms/CSB/protocol/openid-connect/auth'
 CLIENT_ID = 'says-prod-af61807f-55c9-4518-8e83-d7c15b626b46'      # the ministry's own SAYS web client
 REDIRECT = 'https://says.csb.gov.tr/'
+EXCHANGE_URL = 'https://saysapi.csb.gov.tr/api/Account/KeycloakLogin'
 BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
 LOGIN_STOPS = ('captcha', 'otp', 'totp', 'doğrulama kodu', 'güvenlik kodu', 'one-time code', 'kc-otp')
 
@@ -127,8 +128,31 @@ def login(env_file=None, now=None, opener=None):
     token = (fragment.get('access_token') or [None])[0]
     if not token:
         raise LoginStopped('says_login_rejected')
-    lifetime = int((fragment.get('expires_in') or ['300'])[0])
-    return {'access_token': token, 'expires_at': now + max(60, lifetime) - 30}
+    # The ministry's page then trades the login for SAYS's own key (api/Account/KeycloakLogin); the layer and the API accept only that one.
+    exchange = urllib.request.Request(EXCHANGE_URL, data=json.dumps({'token': token}).encode(),
+                                      headers={**headers, 'Content-Type': 'application/json', 'Accept': 'application/json', 'Origin': 'https://says.csb.gov.tr', 'Referer': REDIRECT})
+    try:
+        with opener.open(exchange, timeout=30) as response:
+            answer = json.loads(response.read() or b'{}')
+    except urllib.error.HTTPError as error:
+        raise LoginStopped(f'says_http_{error.code}' if error.code == 429 else f'says_exchange_http_{error.code}') from None
+    except ValueError:
+        raise LoginStopped('says_exchange_unreadable') from None
+    key = answer.get('data') if isinstance(answer, dict) and not answer.get('hasError') else None
+    if not isinstance(key, str) or not key:
+        raise LoginStopped('says_exchange_refused')
+    return {'access_token': key, 'expires_at': _expiry(key, now)}
+
+
+def _expiry(jwt, now):
+    """The key's own expiry less a margin; 10 minutes when it cannot be read."""
+    import base64
+    try:
+        part = jwt.split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
+        return float(claims['exp']) - 60
+    except (IndexError, KeyError, TypeError, ValueError):
+        return now + 600
 
 
 def _save_session(session, token_file):

@@ -84,6 +84,10 @@ def add_commands(parser, commands):
     region_scan.add_argument('--region', choices=['latmos'], default='latmos')
     region_scan.add_argument('--town', action='append', help='Only these towns (repeatable)')
     region_scan.add_argument('--no-details', action='store_true')
+    says_login = commands.add_parser('agency-says-login', help="Sign in to the ministry's sit map with the account in .local/says.env and read the layer once")
+    says_login.add_argument('--resume', action='store_true', help='When it works, reopen the sit source that a 401 had stopped')
+    region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
+    region_sit.add_argument('--region', choices=['latmos'], default='latmos')
     sync = commands.add_parser('agency-inbox-sync')
     sync.add_argument('--env-file', type=Path)
     telegram = commands.add_parser('agency-telegram', help='Verda over Telegram: answers the one paired chat (outbound connection only)')
@@ -122,6 +126,13 @@ def run(args):
             return run_sync(store, step=sync_step)
         finally:
             sync_engine.close()
+    if command == 'agency-says-login':
+        return says_login(store, resume=args.resume)
+    if command == 'agency-region-sit':
+        from verda.agency import says
+        result = says.region_check(args.region)
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+        return 0
     if command == 'agency-region-scan':
         from verda.agency import regions
         # Only submits and waits: the agency and browser services already running do the reads, one at a time, in Verda's own tab.
@@ -288,3 +299,33 @@ def run(args):
     finally:
         engine.close()
     return {'worker_iterations': steps, 'storage_error':engine.storage_error}
+
+
+def says_login(store, resume=False, *, login=None, fetch=None, now=None):
+    """The owner's check that the sit map sign-in works: a fresh login, then one read of the Datça layer. Prints what happened, never the
+    password or the session. With `resume`, a sit source that a 401 had stopped is reopened (the owner's explicit choice)."""
+    from verda.agency import says
+    if says.credentials() is None:
+        print(f'{says.ENV_FILE} yok ya da eksik: SAYS_USERNAME= ve SAYS_PASSWORD= satırlarını yazın (chmod 600).')
+        return 2
+    try:
+        says.session(fresh=True, now=now, sign_in=login)
+        data = json.loads((fetch or says._get)(_layer_url()))
+    except says.ResourceBlocked as error:
+        print(f'SAYS girişi olmadı: {error}')
+        return 1
+    print(f"SAYS girişi tamam; Datça katmanında {len(data.get('features') or [])} alan okundu.")
+    if resume:
+        with store.transaction() as con:
+            open_ = [r['id'] for r in con.execute("SELECT id FROM source_incidents WHERE resource='says' AND state='open'")]
+        for incident in open_:
+            store.resolve_source(incident, 'Owner signed in to SAYS with the CSB account (agency-says-login --resume)')
+        print(f'Durdurulmuş SAYS kaynağı yeniden açıldı ({len(open_)} kayıt).' if open_ else 'Açık bir SAYS durdurma kaydı yoktu.')
+    return 0
+
+
+def _layer_url():
+    from urllib.parse import urlencode
+    from verda.agency import says
+    return says.LAYER_URL + '?' + urlencode({'service': 'WFS', 'version': '1.0.0', 'request': 'GetFeature', 'typeName': says.LAYER,
+                                             'outputFormat': 'application/json', 'srsName': 'EPSG:4326', 'bbox': says.BBOX + ',EPSG:4326'})

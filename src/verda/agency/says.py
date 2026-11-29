@@ -24,26 +24,170 @@ DEGREES = {'1': 'first', '2': 'second', '3': 'third'}
 
 BLOCKING_CODES = {401, 403, 429}          # the ministry's server asks for a login (401, since about 23 Oct 2026) or says slow down: the source stops, nothing is tried around it
 
+# Since about 23 Oct 2026 the layer answers only a signed-in user. Verda signs in the way the ministry's own page does: its login service
+# (Keycloak realm CSB) with the owner's own CSB account, username and password, never e-Devlet. The owner writes both into ENV_FILE
+# (outside the repository); this code reads them and sends them only to the login form on LOGIN_HOST. Any screen other than the plain
+# username/password form (a code, a captcha, a changed form) is a stop for the owner, never something to get around.
+ENV_FILE = Path('.local/says.env')                   # SAYS_USERNAME=…  SAYS_PASSWORD=…   (the owner fills it in; chmod 600)
+TOKEN_FILE = Path('.local/says-session.json')        # the signed-in session, kept until it runs out, so a login is not made per request
+LOGIN_HOST = 'giris.csb.gov.tr'
+AUTH_URL = f'https://{LOGIN_HOST}/auth/realms/CSB/protocol/openid-connect/auth'
+CLIENT_ID = 'says-prod-af61807f-55c9-4518-8e83-d7c15b626b46'      # the ministry's own SAYS web client
+REDIRECT = 'https://says.csb.gov.tr/'
+BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+LOGIN_STOPS = ('captcha', 'otp', 'totp', 'doğrulama kodu', 'güvenlik kodu', 'one-time code', 'kc-otp')
 
-def _get(url, timeout=60):
-    request = urllib.request.Request(url, headers={'User-Agent': 'verda/2 (read-only sit overlay)'})
+
+class LoginStopped(ResourceBlocked):
+    """The login could not be done unattended. The reason names what the owner has to do."""
+
+
+def credentials(env_file=None):
+    """(username, password) from the owner's file, or None when it is missing or incomplete."""
+    path = Path(env_file or ENV_FILE)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        lines = path.read_text().splitlines()
+    except OSError:
+        return None
+    values = {}
+    for line in lines:
+        key, sep, value = line.partition('=')
+        if sep and not line.lstrip().startswith('#'):
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    user, password = values.get('SAYS_USERNAME'), values.get('SAYS_PASSWORD')
+    return (user, password) if user and password else None
+
+
+class _KeepRedirect(urllib.request.HTTPRedirectHandler):
+    """Hands back the redirect to the SAYS page instead of following it: the session is in its fragment."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if newurl.startswith(REDIRECT):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _opener():
+    import http.cookiejar
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _KeepRedirect())
+
+
+def _form_action(page):
+    import html
+    import re
+    match = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', page) or re.search(r'<form[^>]*action="([^"]+)"', page)
+    if not match:
+        return None
+    action = html.unescape(match.group(1))
+    target = urllib.parse.urlparse(action)
+    return action if target.scheme == 'https' and target.hostname == LOGIN_HOST else None
+
+
+def _stopped_page(page):
+    text = page.lower()
+    return next((word for word in LOGIN_STOPS if word in text), None)
+
+
+def login(env_file=None, now=None, opener=None):
+    """Signs in with the owner's CSB account; -> {'access_token', 'expires_at'}. Raises LoginStopped with a reason the owner can act on."""
+    import secrets
+    now = time.time() if now is None else now
+    pair = credentials(env_file)
+    if pair is None:
+        raise LoginStopped('says_login_not_configured')
+    opener = opener or _opener()
+    query = urllib.parse.urlencode({'client_id': CLIENT_ID, 'redirect_uri': REDIRECT, 'state': secrets.token_hex(16), 'response_mode': 'fragment',
+                                    'response_type': 'id_token token', 'scope': 'openid', 'nonce': secrets.token_hex(16)})
+    headers = {'User-Agent': BROWSER_UA, 'Accept-Language': 'tr-TR,tr;q=0.9'}
+    with opener.open(urllib.request.Request(f'{AUTH_URL}?{query}', headers=headers), timeout=30) as response:
+        page = response.read().decode('utf-8', 'replace')
+    action = _form_action(page)
+    if action is None or 'name="password"' not in page or _stopped_page(page):
+        raise LoginStopped('says_login_form_changed')
+    body = urllib.parse.urlencode({'username': pair[0], 'password': pair[1], 'credentialId': ''}).encode()
+    request = urllib.request.Request(action, data=body, headers={**headers, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': 'null'})
+    try:
+        with opener.open(request, timeout=30) as response:
+            page = response.read().decode('utf-8', 'replace')
+            location = None
     except urllib.error.HTTPError as error:
-        if error.code in BLOCKING_CODES:
-            raise ResourceBlocked(f'says_http_{error.code}') from None      # one incident on the status page instead of a failed call per listing
-        raise
+        if error.code not in (301, 302, 303, 307, 308):
+            if error.code == 429:
+                raise LoginStopped('says_http_429') from None
+            raise LoginStopped(f'says_login_http_{error.code}') from None
+        location, page = error.headers.get('Location') or '', ''
+    if not location:
+        stop = _stopped_page(page)
+        if stop:
+            raise LoginStopped('says_login_needs_person')            # a code or a captcha: only the owner can pass it
+        raise LoginStopped('says_login_rejected')                     # the form came back: wrong username or password, or a locked account
+    fragment = urllib.parse.parse_qs(urllib.parse.urlparse(location).fragment)
+    token = (fragment.get('access_token') or [None])[0]
+    if not token:
+        raise LoginStopped('says_login_rejected')
+    lifetime = int((fragment.get('expires_in') or ['300'])[0])
+    return {'access_token': token, 'expires_at': now + max(60, lifetime) - 30}
 
 
-def layer(cache_path, now=None, fetch=_get):
-    """The layer as parsed GeoJSON, from the day's cache or one request."""
+def _save_session(session, token_file):
+    import os
+    path = Path(token_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as handle:
+        json.dump(session, handle)
+
+
+def session(env_file=None, token_file=None, now=None, fresh=False, sign_in=None):
+    """The current sign-in: the saved one while it lasts, else a new login (saved for the next calls). None when no account is configured."""
+    now = time.time() if now is None else now
+    token_file = Path(token_file or TOKEN_FILE)
+    if not fresh:
+        try:
+            saved = json.loads(token_file.read_text())
+            if saved.get('access_token') and saved.get('expires_at', 0) > now:
+                return saved
+        except (OSError, ValueError):
+            pass
+    if credentials(env_file) is None:
+        return None
+    made = (sign_in or login)(env_file, now)
+    _save_session(made, token_file)
+    return made
+
+
+def _plain_get(url, timeout=60, token=None):
+    headers = {'User-Agent': 'verda/2 (read-only sit overlay)'}
+    if token:
+        headers.update({'Authorization': f'Bearer {token}', 'User-Agent': BROWSER_UA, 'Origin': 'https://says.csb.gov.tr', 'Referer': REDIRECT})
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
+        return response.read()
+
+
+def _get(url, timeout=60, *, env_file=None, token_file=None, get=_plain_get, current=session):
+    """One read of the layer. Signed in when the owner configured an account; a refused session is renewed once, then the source stops."""
+    signed = current(env_file, token_file)
+    for attempt in (0, 1):
+        try:
+            return get(url, timeout=timeout, token=signed and signed['access_token'])
+        except urllib.error.HTTPError as error:
+            if error.code == 401 and signed and attempt == 0:
+                signed = current(env_file, token_file, fresh=True)
+                continue
+            if error.code == 401 and not signed:
+                raise ResourceBlocked('says_login_not_configured') from None
+            if error.code in BLOCKING_CODES:
+                raise ResourceBlocked(f'says_http_{error.code}') from None      # one incident on the status page instead of a failed call per listing
+            raise
+
+
+def layer(cache_path, now=None, fetch=_get, bbox=BBOX):
+    """The layer as parsed GeoJSON, from the day's cache or one request (the areas inside `bbox`, lon/lat)."""
     now = time.time() if now is None else now
     cache = Path(cache_path)
     if cache.is_file() and now - cache.stat().st_mtime < CACHE_SECONDS:
         return json.loads(cache.read_text())
     query = urllib.parse.urlencode({'service': 'WFS', 'version': '1.0.0', 'request': 'GetFeature', 'typeName': LAYER, 'outputFormat': 'application/json',
-                                    'srsName': 'EPSG:4326', 'bbox': BBOX + ',EPSG:4326'})
+                                    'srsName': 'EPSG:4326', 'bbox': bbox + ',EPSG:4326'})
     raw = fetch(f'{LAYER_URL}?{query}')
     data = json.loads(raw)
     if not isinstance(data.get('features'), list):
@@ -239,3 +383,45 @@ def stale(store, listing_id, mode, parcels):
         mains = [p.get('parcel_key') for at, p in lookups if at <= last['captured_at'] and p.get('found') and not p.get('part')]
         covered = {mains[-1]} if mains else set()
     return bool(wanted - covered)
+
+
+# ---- regions outside Datça (agency/regions.py): the same layer over the region's box, answered per listing in the region's own store ----
+
+def status_at(x, y, data):
+    """The areas of the layer that contain the point, strictest first, as the layer names them (degree or the 2012 regulation's zone)."""
+    hits = []
+    for feature in data.get('features', []):
+        if any(_inside(x, y, polygon) for polygon in _polygons(feature) if _in_box(x, y, polygon)):
+            props = feature.get('properties') or {}
+            hits.append({'status': props.get('SitDurum'), 'name': props.get('Adi') or props.get('Ad'), 'decision_no': props.get('KararNo'),
+                         'decision_date': props.get('KararTarih')})
+    return hits
+
+
+def _in_box(x, y, polygon):
+    x0, y0, x1, y1 = _bounds(polygon[:1])
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fetch=_get):
+    """Every listing of the region with a known parcel centre, checked against the live layer; the answer is kept in the listing's `land`.
+    One layer request per day for the whole region. -> {'checked': n, 'in_area': [(listing_id, statuses)], 'layer_areas': n}"""
+    from verda.agency import regions
+    spec = regions.region(region_key)
+    now = time.time() if now is None else now
+    data = layer(Path(cache_dir) / f'regions.says-{region_key}.json', now, fetch, bbox=spec['bbox'])
+    db = db or regions.region_db()
+    checked, in_area = 0, []
+    for row in db.execute('SELECT listing_id, land FROM listings WHERE region=? AND land IS NOT NULL', (region_key,)).fetchall():
+        land = json.loads(row['land'])
+        centre = land.get('centre')
+        if not centre:
+            continue
+        hits = status_at(centre[1], centre[0], data)
+        land['says'] = {'checked_at': now, 'method': 'parcel_centre', 'areas': hits}
+        db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+        checked += 1
+        if hits:
+            in_area.append((row['listing_id'], [h['status'] for h in hits]))
+    db.commit()
+    return {'checked': checked, 'in_area': in_area, 'layer_areas': len(data['features'])}

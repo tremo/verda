@@ -412,3 +412,23 @@ def test_a_tkgm_stop_restarts_the_modem_and_the_step_goes_on(tmp_path):
                       outlines_=lambda: {}, sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_cap=0,
                       reset=lambda store: {'modem': 'reset', 'probe': 'blocked'})
     assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403' and out['modem'][0]['probe'] == 'blocked'
+
+
+def test_a_neighbourhood_tkgm_writes_differently_is_kept_under_tkgms_name_only_when_the_area_matches():
+    names = ['Aşağıgörle', 'Yukarıgörle', 'Gözkayası', 'Sazlıköy', 'Çeşme', 'Bağ.Yeniköy', 'Yenicami', 'Yeniköy Merkez', 'Yenikent']
+    assert olive.name_candidates('Gözkaya Mh.', names) == ['Gözkayası']
+    assert olive.name_candidates('Görle', names) == ['Aşağıgörle', 'Yukarıgörle']
+    assert olive.name_candidates('Çeşmeköy', names) == ['Çeşme']
+    assert olive.name_candidates('Kaygıllı', names) == []
+
+    class Tk:
+        def neighborhood_names(self):
+            return names
+        def lookup(self, args):
+            area = {'Aşağıgörle': 25000.0, 'Yukarıgörle': 31000.0}.get(args['neighborhood'])
+            return {'found': area is not None, 'official_area_m2': area}
+    args = {'neighborhood': 'Görle', 'ada': '101', 'parsel': '5'}
+    found, note = olive._lookup_by_tkgm_name(Tk(), args, {'area_m2': 25000})
+    assert found['official_area_m2'] == 25000.0 and note['tkgm_name'] == 'Aşağıgörle'
+    found, note = olive._lookup_by_tkgm_name(Tk(), args, {'area_m2': 40000})              # no area agrees: not kept
+    assert found == {'found': False} and note['tkgm_name'] is None and len(note['tkgm_names_tried']) == 2

@@ -284,7 +284,30 @@ def climate_at(lat, lon, elevation_m, *, cache_path=CLIMATE_CACHE, fetch=get_jso
 ROAD_DELAY = 5.0     # seconds between probes: twice Datça's pace, because the Datça services ask the same TKGM source meanwhile
 
 
-def road(region_key, *, db=None, analyse=None, now=time.time, limit=None):
+def parcel_ring(land, fetch=None, sleep=time.sleep):
+    """The official outline of a parcel found earlier without one kept (the first Latmos records), asked again by its TKGM address."""
+    from verda.agency import tkgm
+    found = re.search(r'/idari/(\d+)/(\d+)/(\d+)', land.get('parcel_url') or '')
+    if not found:
+        return None
+    ident, ada, parcel = found.groups()
+    try:
+        payload = (fetch or tkgm.fetch_json)(f'{tkgm.BASE}/parsel/{ident}/{ada}/{parcel}')
+    except urllib.error.HTTPError as error:
+        if error.code in tkgm.RATE_CODES:
+            raise ResourceBlocked(f'tkgm_http_{error.code}') from None
+        return None
+    finally:
+        sleep(ROAD_DELAY)
+    props = (payload or {}).get('properties') or {}
+    try:
+        checked = tkgm.validate_feature(payload, props.get('mahalleAd'), ident, ada, parcel)     # id, ada and parsel must be the asked ones
+    except ValueError:
+        return None
+    return checked['geometry'].get('ring')
+
+
+def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, limit=None):
     """Cadastral road frontage for every parcel with an outline that has not been checked. A parcel whose every edge touches a numbered
     neighbour has no road frontage on the cadastre (the owner checked this verdict on the map, Oct 2026); a gap with a parcel across it or
     a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block stops the run."""
@@ -296,11 +319,16 @@ def road(region_key, *, db=None, analyse=None, now=time.time, limit=None):
     for row in rows:
         land = json.loads(row['land'])
         ident = re.search(r'/idari/(\d+)/', land.get('parcel_url') or '')
-        if land.get('road') or not land.get('ring') or not ident or land.get('tkgm') != 'found':
+        if land.get('road') or not ident or land.get('tkgm') != 'found':
             continue
         if limit is not None and done >= limit:
             break
         try:
+            if not land.get('ring'):
+                land['ring'] = ring(land)
+                if not land['ring']:
+                    land.pop('ring')
+                    continue
             found = analyse({'parcel_key': land['parcel_key'], 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
         except ResourceBlocked as blocked:
             stopped = str(blocked)

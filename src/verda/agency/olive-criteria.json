@@ -95,10 +95,16 @@
     }
   },
   "sit_penalty": {
-    "first": 25,
-    "second": 12,
-    "third": 5,
-    "zone": 0
+    "_note": "Owner, 29 Nov 2026: 1st and 2nd degree leave the list (kept in the store); 3rd degree -20; Nitelikli Doğal Koruma Alanı -20. 'Kesin korunacak hassas alan' (the 2012 regulation's strictest zone) leaves the list like 1st degree; 'Sürdürülebilir koruma' only shows in red.",
+    "first": "exclude",
+    "second": "exclude",
+    "third": 20,
+    "zone": 0,
+    "zones": {
+      "kesin korunacak hassas alan": "exclude",
+      "nitelikli doğal koruma alanı": 20,
+      "sürdürülebilir koruma ve kontrollü kullanım alanı": 0
+    }
   },
   "watch_districts": {
     "Milas": "7554 sayılı kanunun Geçici 45. maddesi Milas-Yatağan linyit sahalarındaki zeytinlikleri madene açtı; parselin o koordinat listesinde olup olmadığı araştırılacak",
@@ -204,6 +210,6 @@
   },
   "tkgm_modem_reset": {
     "allowed": true,
-    "_note": "Owner, 29 Nov 2026: no daily cap; when TKGM stops (403/429, its per-IP daily limit) restart the modem (TKGM's own advice) and go on, at most MAX_RESETS times a round."
+    "_note": "Owner, 29 Nov 2026: no daily cap and no cap on restarts; when TKGM stops (403/429, its per-IP limit) restart the modem (TKGM's own advice) and go on; a step that makes no headway across two restarts stops."
   }
 }

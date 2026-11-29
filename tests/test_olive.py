@@ -112,13 +112,16 @@ def test_tree_count_weighs_most():
     assert many - none == 20
 
 
-def test_sit_degree_takes_points_off_and_a_zone_only_shows_red():
+def test_first_and_second_degree_sit_leave_the_list_and_third_or_nitelikli_cost_twenty():
     crit = olive.criteria()
-    first = olive.score(_row(says={'areas': [{'status': '1.Derece Doğal Sit Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert first['total'] == 67.5 and any('1.Derece' in f['text'] for f in first['flags'])
+    for status in ('1.Derece Doğal Sit Alanı', '2.Derece Doğal Sit Alanı', 'Kesin Korunacak Hassas Alan'):
+        s = olive.score(_row(says={'areas': [{'status': status}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
+        assert s['excluded'] and any('elendi' in f['text'] for f in s['flags'])
+    third = olive.score(_row(says={'areas': [{'status': '3.Derece Doğal Sit Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
     zone = olive.score(_row(says={'areas': [{'status': 'Nitelikli Doğal Koruma Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert zone['total'] == 92.5 and not zone['penalties']
-    assert [f for f in zone['flags'] if f['tone'] == 'bad' and 'elemedi' in f['text']]
+    assert third['total'] == zone['total'] == 72.5 and not third['excluded'] and zone['penalties'][0]['points'] == -20
+    soft = olive.score(_row(says={'areas': [{'status': 'Sürdürülebilir Koruma ve Kontrollü Kullanım Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
+    assert soft['total'] == 92.5 and any('puan düşmedi' in f['text'] for f in soft['flags'])
 
 
 def test_shared_deed_and_share_of_a_larger_parcel_are_flagged():

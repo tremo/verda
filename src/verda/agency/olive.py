@@ -569,13 +569,22 @@ def score(row, spec, crit, climate, median_m2):
     kind = str(land.get('property_type') or '').lower()
     share = None if not kind else 1.0 if 'zeytin' in kind else 0.6 if any(k in kind for k in ('tarla', 'bağ', 'bahçe')) else 0.2
     _part(parts, 'legal', 'kind', g['kind'], share, land.get('property_type'))
+    excluded = None
     for area_hit in ((land.get('says') or {}).get('areas') or []):
-        degree = _degree(area_hit.get('status'))
-        cut = crit['sit_penalty'].get(degree or '', 0)
-        if cut:
-            penalties.append({'text': area_hit.get('status'), 'points': -cut})
-        if degree in ('first', 'zone'):
-            flags.append({'tone': 'bad', 'text': f"{area_hit.get('status')} · araştırılacak" + ('' if cut else ', elemedi')})
+        status = area_hit.get('status')
+        degree = _degree(status)
+        rule = crit['sit_penalty'].get(degree or '', 0)
+        if degree == 'zone':                    # the 2012 regulation's zones each have their own rule
+            from verda.facts.text import fold
+            rule = next((v for k, v in crit['sit_penalty'].get('zones', {}).items() if fold(k) in fold(str(status))), rule)
+        if rule == 'exclude':
+            excluded = excluded or f'elendi: {status}'
+            flags.append({'tone': 'bad', 'text': f'elendi: {status} (kayıt duruyor, listede yok)'})
+        elif rule:
+            penalties.append({'text': status, 'points': -rule})
+            flags.append({'tone': 'bad', 'text': f'{status}: -{rule}'})
+        elif degree:
+            flags.append({'tone': 'bad', 'text': f'{status} · araştırılacak, puan düşmedi'})
     edge = (land.get('says') or {}).get('boundary') or []
     if edge:
         flags.append({'tone': 'warn', 'text': 'sit alanı sınırında: ' + ', '.join(str(h.get('status')) for h in edge)})
@@ -593,7 +602,7 @@ def score(row, spec, crit, climate, median_m2):
     total = sum(p['points'] or 0 for p in parts) + sum(p['points'] for p in penalties)
     known = sum(p['max'] for p in parts if p['points'] is not None)
     return {'total': round(max(0.0, total), 1), 'known_max': known, 'parts': parts, 'penalties': penalties, 'flags': flags, 'unknown': unknown,
-            'info': info}
+            'info': info, 'excluded': excluded}
 
 
 def _load(row):
@@ -625,6 +634,7 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
                    (json.dumps({**row['score'], 'climate': clim}, ensure_ascii=False), now(), region_key, row['listing_id']))
         out.append(row)
     db.commit()
+    out = [r for r in out if not r['score'].get('excluded')]          # 1st/2nd degree sit and the like: kept in the store, off the list
     out.sort(key=lambda r: -r['score']['total'])
     return out, stopped
 
@@ -692,7 +702,7 @@ TKGM_GAP = 45                   # the same pause Datça's own TKGM tools leave a
 DAILY_ROAD = None               # no daily cap (owner, 29 Nov 2026): TKGM's per-IP limit is met with a modem restart instead
 DAILY_READ = 30                 # seller texts per day for the model
 DAILY_ENRICH = None             # no cap either
-MAX_RESETS = 6                  # modem restarts in one round at most; then the channel stops TKGM and waits for the owner
+MAX_RESETS = None               # no cap (owner, 29 Nov 2026); a step that makes no headway across two restarts still stops
 
 
 class SourceBusy(Exception):
@@ -779,10 +789,13 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
     def tkgm_run(step):
         """Runs a TKGM step; on TKGM's per-IP stop (403/429) restarts the modem (TKGM's own advice, the owner's yes on 29 Nov 2026) and
         runs it again from where it stopped, while the line came back with TKGM answering normally."""
+        idle = 0
         while True:
             result = step()
             reason = result.get('stopped') or ''
-            if not reason.startswith('tkgm_http_') or not allowed or len(resets) >= MAX_RESETS:
+            progress = sum(v for k, v in result.items() if k in ('enriched', 'checked', 'fetched') and isinstance(v, int))
+            idle = 0 if progress else idle + 1
+            if not reason.startswith('tkgm_http_') or not allowed or (MAX_RESETS is not None and len(resets) >= MAX_RESETS) or idle >= 2:
                 return result
             from verda.agency import recovery
             done = (reset or recovery.reset_modem)(store)

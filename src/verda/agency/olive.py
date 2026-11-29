@@ -11,6 +11,7 @@ Three steps, each read-only toward the outside:
             information and gives no points (owner, 29 Nov 2026); what is not known yet is listed, never guessed.
 A block (TKGM or Open-Meteo saying slow down) stops the step; nothing is tried around it.
 """
+import contextlib
 import json
 import re
 import time
@@ -19,6 +20,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from statistics import median
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -307,7 +309,7 @@ def parcel_ring(land, fetch=None, sleep=time.sleep):
     return checked['geometry'].get('ring')
 
 
-def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, limit=None):
+def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, limit=None, order=None, lease=None):
     """Cadastral road frontage for every parcel with an outline that has not been checked. A parcel whose every edge touches a numbered
     neighbour has no road frontage on the cadastre (the owner checked this verdict on the map, Oct 2026); a gap with a parcel across it or
     a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block stops the run."""
@@ -315,6 +317,10 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     db = db or regions.region_db()
     analyse = analyse or (lambda subject: corridor.analyse(subject, delay=ROAD_DELAY))
     rows = db.execute('SELECT listing_id, land FROM listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
+    if order:                                     # best-ranked first, so a daily cap spends its requests where they matter
+        place = {listing_id: i for i, listing_id in enumerate(order)}
+        rows = sorted(rows, key=lambda r: place.get(r['listing_id'], len(place)))
+    lease = lease or contextlib.nullcontext
     done, stopped = 0, None
     for row in rows:
         land = json.loads(row['land'])
@@ -324,14 +330,15 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
         if limit is not None and done >= limit:
             break
         try:
-            if not land.get('ring'):
-                land['ring'] = ring(land)
-                if not land['ring']:
-                    land.pop('ring')
-                    continue
-            key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'          # the first records kept only the address
-            found = analyse({'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
-        except ResourceBlocked as blocked:
+            with lease():
+                if not land.get('ring'):
+                    land['ring'] = ring(land)
+                    if not land['ring']:
+                        land.pop('ring')
+                        continue
+                key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
+                found = analyse({'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
+        except (ResourceBlocked, SourceBusy) as blocked:
             stopped = str(blocked)
             break
         land['road'] = {'checked_at': now(), 'verdict': found['verdict'], 'requests': found.get('requests'),
@@ -597,3 +604,127 @@ def line(i, row):
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
     bits.append(f'Sahibinden {sahibinden_url(row)}')
     return ' · '.join(bits)
+
+
+# ---- the daily round: runs as its own launchd job, sharing Datça's sources without getting in its way ----------------------------------
+
+
+BLOCKS = Path('.local') / 'regions.blocks.json'
+LEASE_PREFIX = 'region:'        # owner value this channel writes into the agency's resources table; nothing else uses it
+LEASE_HOLD = 1800               # a lease older than this is a crashed round of ours and is cleared
+TKGM_GAP = 45                   # the same pause Datça's own TKGM tools leave after a call
+DAILY_ROAD = 8                  # parcels per day: ~50 TKGM requests each, so ~400 a day
+DAILY_READ = 30                 # seller texts per day for the model
+DAILY_ENRICH = 40               # new parcels looked up per day (a few requests each)
+
+
+class SourceBusy(Exception):
+    """A shared source is in use by Datça, waiting out its pause, or stopped there."""
+
+
+def channel_blocked(path=BLOCKS):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def block_channel(resource, reason, *, path=BLOCKS, now=time.time):
+    """A 403/429 seen by this channel stops the channel's use of that source until the owner says yes (`--resume`)."""
+    blocks = channel_blocked(path)
+    blocks[resource] = {'reason': reason, 'at': now()}
+    Path(path).write_text(json.dumps(blocks, ensure_ascii=False, indent=1))
+
+
+def resume_channel(resource, *, path=BLOCKS):
+    blocks = channel_blocked(path)
+    was = blocks.pop(resource, None)
+    Path(path).write_text(json.dumps(blocks, ensure_ascii=False, indent=1))
+    return was
+
+
+def source_state(store, resource):
+    """-> None when Datça has the source free; otherwise why not ('halted:...', 'incident:...')."""
+    with store.transaction() as con:
+        row = con.execute('SELECT halted FROM resources WHERE key=?', (resource,)).fetchone()
+        incident = con.execute("SELECT reason FROM source_incidents WHERE resource=? AND state='open' LIMIT 1", (resource,)).fetchone()
+    if row and row['halted']:
+        return 'halted:' + row['halted']
+    if incident:
+        return 'incident:' + incident['reason']
+    return None
+
+
+def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP):
+    """Take the agency's `tkgm` resource the way Datça's tools do (owner + next_at), so the two never query TKGM at the same time.
+    Waits up to `wait` seconds for Datça to finish; a stop on Datça's side is never waited out or cleared."""
+    @contextlib.contextmanager
+    def lease():
+        me = LEASE_PREFIX + uuid4().hex
+        deadline = now() + wait
+        while True:
+            with store.transaction() as con:
+                con.execute("INSERT OR IGNORE INTO resources(key) VALUES('tkgm')")
+                con.execute("UPDATE resources SET owner=NULL WHERE key='tkgm' AND owner LIKE ? AND next_at < ?", (LEASE_PREFIX + '%', now() - LEASE_HOLD))
+                row = con.execute("SELECT * FROM resources WHERE key='tkgm'").fetchone()
+                if row['halted']:
+                    raise SourceBusy('tkgm_halted:' + row['halted'])
+                if not row['owner'] and row['next_at'] <= now():
+                    # next_at doubles as the lease's start so a crashed round can be told apart (see LEASE_HOLD)
+                    con.execute("UPDATE resources SET owner=?, next_at=? WHERE key='tkgm' AND owner IS NULL", (me, now()))
+                    break
+            if now() >= deadline:
+                raise SourceBusy('tkgm_busy')
+            sleep(15)
+        try:
+            yield
+        finally:
+            with store.transaction() as con:
+                con.execute("UPDATE resources SET owner=NULL, next_at=? WHERE key='tkgm' AND owner=?", (now() + gap, me))
+    return lease
+
+
+def daily(region_key, store, *, scan=None, enrich_=None, sit=None, read=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
+          read_cap=DAILY_READ, blocks=BLOCKS, now=time.time):
+    """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
+    ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
+    from verda.agency import regions
+    from verda.agency import says
+    own = channel_blocked(blocks)
+    out = {'region': region_key, 'at': now(), 'skipped': {}}
+    def free(resource):
+        why = (own.get(resource) or {}).get('reason') and 'channel_stop:' + own[resource]['reason'] or source_state(store, resource)
+        if why:
+            out['skipped'][resource] = why
+        return why is None
+    def stop(resource, reason):
+        if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
+            block_channel(resource, reason, path=blocks, now=now)
+    if free('sahibinden'):
+        result = (scan or (lambda: regions.scan(store, region_key)))()
+        out['scan'] = {k: result.get(k) for k in ('details_read', 'details_wanted', 'gone', 'stopped')}
+    lease = tkgm_lease(store)
+    if free('tkgm'):
+        try:
+            with lease():
+                result = (enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH)))()
+        except SourceBusy as busy:
+            result = {'enriched': 0, 'stopped': str(busy)}
+        out['enrich'] = result
+        stop('tkgm', result.get('stopped'))
+    if free('says'):
+        try:
+            out['sit'] = {'checked': (sit or (lambda: says.region_check(region_key)))()['checked']}
+        except ResourceBlocked as blocked:
+            out['sit'] = {'stopped': str(blocked)}
+            stop('says', str(blocked))
+    out['read'] = (read or (lambda: read_texts(region_key, limit=read_cap)))()
+    rows, _ = (rank_ or (lambda: rank(region_key)))()
+    if free('tkgm') and road_cap:
+        result = (road_ or (lambda order: road(region_key, limit=road_cap, order=order, lease=lease)))([r['listing_id'] for r in rows])
+        out['road'] = result
+        stop('tkgm', result.get('stopped'))
+        if result.get('checked'):
+            rows, _ = (rank_ or (lambda: rank(region_key)))()
+    out['top'] = [line(i, r) for i, r in enumerate(rows[:10], 1)]
+    return out

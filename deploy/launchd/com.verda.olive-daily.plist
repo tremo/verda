@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>BU_NAME</key>
+		<string>verda</string>
+		<key>HOME</key>
+		<string>/Users/m</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Users/m/.local/bin</string>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+	<key>Label</key>
+	<string>com.verda.olive-daily</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/m/Dev/Verda/v2/.venv/bin/verda</string>
+		<string>agency-region-daily</string>
+		<string>--region</string>
+		<string>latmos</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>3</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/Users/m/Library/Logs/Verda/olive-daily.err.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/m/Library/Logs/Verda/olive-daily.log</string>
+	<key>WorkingDirectory</key>
+	<string>/Users/m/Dev/Verda/v2</string>
+</dict>
+</plist>

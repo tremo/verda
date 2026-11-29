@@ -312,3 +312,58 @@ def test_road_check_fetches_a_missing_outline_first(tmp_path):
     assert land['ring'][0] == [27.5, 37.5] and land['road']['verdict'] == 'corridor_candidate'
     wrong = {**feature, 'properties': {**feature['properties'], 'parselNo': '9'}}
     assert olive.parcel_ring({'parcel_url': row['land']['parcel_url']}, fetch=lambda url: wrong, sleep=lambda s: None) is None
+
+
+def _agency(tmp_path):
+    from verda.agency.registry import AgencyConfig
+    from verda.agency.store import AgencyStore
+    store = AgencyStore(tmp_path / 'agency.sqlite', AgencyConfig(agents=(), tools=()), supervisor_agent=None)
+    store.initialize()
+    return store
+
+
+def test_tkgm_lease_waits_for_datca_and_never_takes_a_stopped_source(tmp_path):
+    store = _agency(tmp_path)
+    with store.transaction() as con:
+        con.execute("INSERT INTO resources(key, owner) VALUES('tkgm', 'datca-call')")
+    clock = [1000.0]
+    lease = olive.tkgm_lease(store, wait=30, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0])
+    with pytest.raises(olive.SourceBusy, match='tkgm_busy'):
+        with lease():
+            pass
+    with store.transaction() as con:
+        con.execute("UPDATE resources SET owner=NULL, next_at=0 WHERE key='tkgm'")
+    with lease():
+        with store.transaction() as con:
+            assert con.execute("SELECT owner FROM resources WHERE key='tkgm'").fetchone()[0].startswith('region:')
+    with store.transaction() as con:
+        row = con.execute("SELECT owner, next_at FROM resources WHERE key='tkgm'").fetchone()
+        assert row['owner'] is None and row['next_at'] == clock[0] + olive.TKGM_GAP     # Datça's next call waits the usual pause
+        con.execute("UPDATE resources SET halted='tkgm_http_403', next_at=0 WHERE key='tkgm'")
+    with pytest.raises(olive.SourceBusy, match='halted'):
+        with lease():
+            pass
+
+
+def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_path):
+    store = _agency(tmp_path)
+    with store.transaction() as con:
+        con.execute("INSERT INTO resources(key, halted) VALUES('sahibinden', 'session_lost')")
+    blocks = tmp_path / 'blocks.json'
+    calls = []
+    row = _row()
+    out = olive.daily('latmos', store, blocks=blocks,
+                      scan=lambda: calls.append('scan') or {},
+                      enrich_=lambda: calls.append('enrich') or {'enriched': 1, 'stopped': None},
+                      sit=lambda: calls.append('sit') or {'checked': 1},
+                      read=lambda: calls.append('read') or {'read': 1},
+                      rank_=lambda: (calls.append('rank') or [dict(row, score={'total': 50, 'flags': [], 'parts': {}})], None),
+                      road_=lambda order: calls.append(('road', order)) or {'checked': 0, 'stopped': 'tkgm_http_403'})
+    assert 'scan' not in calls and out['skipped']['sahibinden'] == 'halted:session_lost'
+    assert ('road', ['1300000001']) in calls
+    assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403'
+    calls.clear()
+    out = olive.daily('latmos', store, blocks=blocks, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {},
+                      sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_=lambda o: calls.append('road') or {})
+    assert calls == [] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # only the owner's --resume lifts it
+    assert olive.resume_channel('tkgm', path=blocks)['reason'] == 'tkgm_http_403' and olive.channel_blocked(blocks) == {}

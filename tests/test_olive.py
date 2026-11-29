@@ -298,13 +298,16 @@ def test_road_check_fetches_a_missing_outline_first(tmp_path):
     row = _row()
     row['land'].pop('road')
     row['land']['parcel_url'] = 'https://parselsorgu.tkgm.gov.tr/#ara/idari/42/101/2'
+    row['land'].pop('parcel_key')
     db = _store(tmp_path, [row])
     feature = {'type': 'Feature', 'properties': {'mahalleAd': 'Kisir', 'mahalleId': 42, 'adaNo': '101', 'parselNo': '2', 'alan': '50.000,00', 'nitelik': 'Zeytinlik'},
                'geometry': {'type': 'Polygon', 'coordinates': [[[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]]}}
     asked = []
     ring = lambda land: olive.parcel_ring(land, fetch=lambda url: asked.append(url) or feature, sleep=lambda s: None)
-    result = olive.road('latmos', db=db, analyse=lambda subject: {'verdict': 'corridor_candidate', 'subject': subject}, ring=ring)
+    seen_key = []
+    result = olive.road('latmos', db=db, analyse=lambda subject: seen_key.append(subject['parcel_key']) or {'verdict': 'corridor_candidate'}, ring=ring)
     assert result['checked'] == 1 and asked[0].endswith('/parsel/42/101/2')
+    assert seen_key == ['101/2']
     land = json.loads(db.execute('SELECT land FROM listings').fetchone()[0])
     assert land['ring'][0] == [27.5, 37.5] and land['road']['verdict'] == 'corridor_candidate'
     wrong = {**feature, 'properties': {**feature['properties'], 'parselNo': '9'}}

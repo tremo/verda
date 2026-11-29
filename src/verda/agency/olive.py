@@ -318,7 +318,7 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     done, stopped = 0, None
     for row in rows:
         land = json.loads(row['land'])
-        ident = re.search(r'/idari/(\d+)/', land.get('parcel_url') or '')
+        ident = re.search(r'/idari/(\d+)/(\d+)/(\d+)', land.get('parcel_url') or '')
         if land.get('road') or not ident or land.get('tkgm') != 'found':
             continue
         if limit is not None and done >= limit:
@@ -329,7 +329,8 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
                 if not land['ring']:
                     land.pop('ring')
                     continue
-            found = analyse({'parcel_key': land['parcel_key'], 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
+            key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'          # the first records kept only the address
+            found = analyse({'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
         except ResourceBlocked as blocked:
             stopped = str(blocked)
             break

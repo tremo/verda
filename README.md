@@ -259,6 +259,7 @@ Sit derecesi puan düşürür (1. derece -25, 2. derece -12, 3. derece -5). 2012
 - Sahibinden okumaları Datça'nın kuyruğundan ve kaynak kilidinden geçer (öncelik 8).
 - TKGM'ye Datça'nın `tkgm` kaynağını kilitleyerek gidilir: Datça o sırada sorguluyorsa tur bekler, bittikten sonra Datça'nın her zamanki 45 saniyelik arası bırakılır.
 - Datça'da durdurulmuş bir kaynak (`halted` ya da açık olay) o gün atlanır. Kanal Datça'nın durdurmasını kaldırmaz ve modemi yeniden başlatmaz.
+- Turun raporu (ne yapıldı, ne atlandı, ilk 10 ilan linkleriyle) Telegram servisiyle eşleşmiş sohbete bir kez gönderilir.
 - Kanalın kendisi 403/429 alırsa o kaynağı `.local/regions.blocks.json`'a yazar ve sahibi `--resume tkgm` diyene kadar kullanmaz.
 
 Open-Meteo bir hücreyi bir kez verir, cevap saklanır, istekler arasında 200 saniye beklenir. 429 gelirse durum kayda geçer ve sahibi `--resume-climate` diyene kadar yeniden sorulmaz.

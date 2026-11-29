@@ -130,7 +130,7 @@ def load_state(store):
         data = {}
     return {'chat_id': data.get('chat_id'), 'pending': data.get('pending') or {}, 'offset': int(data.get('offset') or 0), 'brief_day': data.get('brief_day'),
             'brief': data.get('brief', True) is not False, 'waiting': data.get('waiting') or {}, 'confirm': data.get('confirm'),
-            'brief_sent': data.get('brief_sent') or {}}
+            'brief_sent': data.get('brief_sent') or {}, 'olive_sent': data.get('olive_sent')}
 
 
 @contextmanager
@@ -445,6 +445,18 @@ class Bridge:
             self.backlog = []
             self._ask(state['chat_id'], '\n'.join(texts)[:chat.QUESTION_MAX], last)
         self._brief(now)
+        self._olive()
+
+    def _olive(self):
+        """The olive channel's nightly report, once per round (the round writes it; this service only delivers it)."""
+        from verda.agency import olive
+        state = load_state(self.store)
+        found = olive.pending_report(state['olive_sent'], path=self.store.path.parent / olive.REPORT.name)
+        if state['chat_id'] is None or not found:
+            return
+        self.send(state['chat_id'], found[1])               # a failed send leaves it unsent: tried again on a later round
+        with changing(self.store) as state:
+            state['olive_sent'] = found[0]
 
     def _keep(self, task, entry):
         with changing(self.store) as state:

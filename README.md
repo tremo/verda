@@ -244,12 +244,14 @@ verda agency-region-scan --region latmos       # ilan kartları ve detaylar (ça
 verda agency-region-rank --region latmos --refresh   # yeni parseller (TKGM + arazi), sit katmanı, iklim, puan
 ```
 
-Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dosyasındadır. Sıralamayı sahibi belirledi: önce ağaçlar ve çeşit, sonra coğrafi işaretli ürün.
-- **Ürün (40):** tapudaki ağaç sayısı 25 puan (800 ağaçta tam), çeşit 10 puan (Memecik mi? satıcıya sorulur, tahmin edilmez), coğrafi işaret alanı 5 puan (sınırı doğrulanmamış tescil yarım puan alır).
-- **Arazi (23):** resmî alan, eğim ve rakım bandı.
-- **Fiyat (22):** m² fiyatının bölge ortancasına oranı.
-- **Hukuk (15):** tapu türü, TKGM eşleşmesi ve nitelik.
+Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dosyasındadır. Ağırlıkları sahibi belirledi: en ağır ölçüt ucuzluk, ardından ağaçlar ve yol. Satıcıya mesaj gönderilmez.
+- **Fiyat (35):** m² fiyatının bölge ortancasına oranı.
+- **Ürün (29):** ağaç sayısı 20 puan (tapudaki sayı; tapuda yoksa satıcının yazdığı), çeşit 6, coğrafi işaret alanı 3.
+- **Arazi (28):** yol 12 (TKGM komşu taraması; her kenarı numaralı parsel olan parselin kadastroda yola cephesi yoktur), alan 8, eğim 5, rakım 3.
+- **Hukuk (8):** tapu türü, TKGM eşleşmesi, nitelik.
 - **İklim (puansız):** 2041-2050 projeksiyonu ve bakı yalnızca bilgi olarak gösterilir.
+
+`verda agency-region-read` ilan metnini model ile okur ve ağaç sayısı, çeşit, yol ve su için satıcının kendi sözünü alıntılar. Alıntısı metinde bulunmayan cevap atılır. `verda agency-region-road` yol taramasını yapar: yavaştır, istekler 5 saniye arayla gider ve TKGM durdurursa tarama da durur.
 
 Sit derecesi puan düşürür (1. derece -25, 2. derece -12, 3. derece -5). 2012 yönetmeliğinin bölgeleri yalnızca kırmızı yazılır, puan düşürmez. Hisseli tapu ve büyük bir parselde pay satışı kırmızı işaretlenir. Bilinmeyen bir değer puan vermez ve "bilinmiyor" listesine girer; tahmin edilmez.
 

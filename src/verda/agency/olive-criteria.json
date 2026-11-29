@@ -1,43 +1,47 @@
 {
-  "_note": "Points of the olive-grove research channel (agency/olive.py), out of 100. Owner's order (29 Nov 2026): the trees and their variety first, the GI product second; climate is shown as information only and gives no points. Each part gives its points between `zero` and `full` linearly. Sit degrees take points off; the 2012 regulation's zones only show in red. Change a number here, then run `verda agency-region-rank`.",
+  "_note": "Points of the olive-grove research channel (agency/olive.py), out of 100. Owner's order (29 Nov 2026): cheapness weighs most, then the trees, then road access; variety and GI after; climate is shown as information only and gives no points. Each part gives its points between `zero` and `full` linearly. Sit degrees take points off; the 2012 regulation's zones only show in red. Change a number here, then run `verda agency-region-rank`.",
   "product": {
     "trees": {
-      "label": "zeytin ağacı sayısı (tapudaki nitelik)",
-      "points": 25,
+      "label": "zeytin ağacı sayısı (tapu, yoksa satıcının yazdığı)",
+      "points": 20,
       "full": 800,
       "zero": 0
     },
     "variety": {
       "label": "zeytin çeşidi (Memecik mi?)",
-      "points": 10
+      "points": 6
     },
     "gi": {
       "label": "coğrafi işaret alanı",
-      "points": 5
+      "points": 3
     }
   },
   "land": {
+    "road": {
+      "label": "yol (kadastroda cephe)",
+      "points": 12
+    },
     "area_donum": {
       "label": "resmî alan (dönüm)",
-      "points": 10,
+      "points": 8,
       "full": 50,
       "zero": 15
     },
     "slope_pct": {
       "label": "eğim %",
-      "points": 8,
+      "points": 5,
       "full": 12,
       "zero": 35
     },
     "elevation": {
       "label": "rakım bandı",
-      "points": 5
+      "points": 3
     }
   },
   "money": {
     "price_ratio": {
       "label": "m² fiyatı / bölge ortancası",
-      "points": 22,
+      "points": 35,
       "full": 0.6,
       "zero": 1.4
     }
@@ -45,7 +49,7 @@
   "legal": {
     "deed": {
       "label": "tapu",
-      "points": 8,
+      "points": 5,
       "values": {
         "müstakil tapulu": 1.0,
         "hisseli tapu": 0.25,
@@ -55,11 +59,11 @@
     },
     "tkgm": {
       "label": "TKGM'de bulundu, alan tutuyor",
-      "points": 4
+      "points": 2
     },
     "kind": {
       "label": "tapudaki nitelik",
-      "points": 3
+      "points": 1
     }
   },
   "climate_info": {
@@ -102,7 +106,6 @@
   },
   "unknown": [
     "su (kuyu izni, DSİ, sulama birliği)",
-    "yol (tescilli yola cephe)",
     "elektrik",
     "çevredeki maden/taş ocağı ruhsatı (MAPEG)",
     "yangın geçmişi",

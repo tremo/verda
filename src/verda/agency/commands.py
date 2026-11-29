@@ -89,6 +89,12 @@ def add_commands(parser, commands):
     enrich = commands.add_parser('agency-region-enrich', help="TKGM parcel and terrain for a region's listings (region store only)")
     enrich.add_argument('--region', choices=['latmos'], default='latmos')
     enrich.add_argument('--limit', type=int)
+    road = commands.add_parser('agency-region-road', help="Cadastral road frontage of a region's parcels from TKGM neighbours (slow, paced)")
+    road.add_argument('--region', choices=['latmos'], default='latmos')
+    road.add_argument('--limit', type=int)
+    said = commands.add_parser('agency-region-read', help="The model reads each listing's text for tree count, variety, road and water (quotes kept)")
+    said.add_argument('--region', choices=['latmos'], default='latmos')
+    said.add_argument('--limit', type=int)
     rank = commands.add_parser('agency-region-rank', help="Score a region's olive-grove listings (2041-2050 climate, land, price, deed, sit); prints best first")
     rank.add_argument('--region', choices=['latmos'], default='latmos')
     rank.add_argument('--top', type=int, default=15)
@@ -145,6 +151,14 @@ def run(args):
     if command == 'agency-region-enrich':
         from verda.agency import olive
         print(json.dumps(olive.enrich(args.region, limit=args.limit), ensure_ascii=False))
+        return 0
+    if command == 'agency-region-road':
+        from verda.agency import olive
+        print(json.dumps(olive.road(args.region, limit=args.limit), ensure_ascii=False))
+        return 0
+    if command == 'agency-region-read':
+        from verda.agency import olive
+        print(json.dumps(olive.read_texts(args.region, limit=args.limit), ensure_ascii=False))
         return 0
     if command == 'agency-region-rank':
         return region_rank(args)

@@ -21,7 +21,7 @@ SERVER = Path('/Applications/Antigravity.app/Contents/Resources/bin/language_ser
 RPC = 'http://{address}/exa.language_server_pb.LanguageServerService/{method}'
 CONTEXT_MAX = 12000
 DATABASES = {
-    'regions.sqlite': 'Datça dışındaki aramalar, ilki Latmos zeytinlikleri (region=latmos). listings: card (ilan kartı JSON: price_tl, area_m2, url), '
+    'regions.sqlite': 'Datça dışındaki aramalar, Muğla-Aydın zeytinlikleri (region=latmos; Milas, Menteşe, Seydikemer, Köyceğiz, Kavaklıdere ve Aydın: Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu). listings: card (ilan kartı JSON: price_tl, area_m2, url), '
                       'detail (ilan sayfası JSON: açıklama, mahalle, ada/parsel), land (TKGM JSON: tkgm, parcel_url, parcel_key, official_area_m2, '
                       'property_type = tapudaki nitelik ve ağaç sayısı, terrain, says = sit, said = satıcının metninden ağaç/çeşit/yol/su alıntıyla, '
                       'road = kadastro yol taraması), score (puan JSON: total, parts, flags, unknown, info), gone=1 yayından kalkmış.',

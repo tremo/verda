@@ -28,6 +28,9 @@ REGIONS = {
             'kocarli': '/satilik-arsa/aydin-kocarli',
             'soke': '/satilik-arsa/aydin-soke',
         },
+        # TKGM's administrative names for each town (province, district): the parcel lookup asks for them by exact name
+        'admin': {'milas': ('Muğla', 'Milas'), 'karpuzlu': ('Aydın', 'Karpuzlu'), 'cine': ('Aydın', 'Çine'),
+                  'kocarli': ('Aydın', 'Koçarlı'), 'soke': ('Aydın', 'Söke')},
         'max_price_tl': 9_000_000,
         'min_area_m2': 20_000,
         'elevation_m': (200, 450),          # memecik quality band; 150-550 still counts in part
@@ -96,6 +99,10 @@ def region_db(path=None):
                    PRIMARY KEY(region, listing_id))''')
     con.execute('''CREATE TABLE IF NOT EXISTS prices(region TEXT NOT NULL, listing_id TEXT NOT NULL, at REAL NOT NULL, price_tl REAL NOT NULL,
                    PRIMARY KEY(region, listing_id, at))''')
+    columns = {row[1] for row in con.execute('PRAGMA table_info(listings)')}
+    for column, kind in (('score', 'TEXT'), ('score_at', 'REAL')):
+        if column not in columns:
+            con.execute(f'ALTER TABLE listings ADD COLUMN {column} {kind}')
     con.execute('''CREATE TABLE IF NOT EXISTS scans(id TEXT PRIMARY KEY, region TEXT NOT NULL, started_at REAL, finished_at REAL, summary TEXT)''')
     return con
 

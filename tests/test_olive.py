@@ -1,0 +1,183 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from verda.agency import olive, regions
+from verda.agency.registry import ResourceBlocked
+
+
+def _daily(days, tmax, tmin, rain=1.0, et0=2.0):
+    out = {'time': days}
+    for model in olive.MODELS:
+        out[f'temperature_2m_max_{model}'] = [tmax] * len(days)
+        out[f'temperature_2m_min_{model}'] = [tmin] * len(days)
+        out[f'precipitation_sum_{model}'] = [rain] * len(days)
+        out[f'et0_fao_evapotranspiration_sum_{model}'] = [et0] * len(days)
+    return out
+
+
+def test_tree_count_reads_digits_and_turkish_words():
+    assert olive.tree_count('185 Ağaçlı Zeytinlik') == 185
+    assert olive.tree_count('Bin Elli Üç Ağaçlı Zeytinlik') == 1053
+    assert olive.tree_count('Üçyüzelli Ağaçlı Zeytinlik') == 350
+    assert olive.tree_count('İki Yüz Ağaçlı Zeytinlik') == 200
+    assert olive.tree_count('Zeytinlik') is None
+    assert olive.tree_count('Çok Ağaçlı Zeytinlik') is None
+
+
+def test_chill_hours_is_the_share_of_the_day_in_the_band():
+    assert olive.chill_hours(0, 14.4) == pytest.approx(12.0)
+    assert olive.chill_hours(10, 20) == 0
+    assert olive.chill_hours(3, 3) == 24
+
+
+def test_metrics_count_heat_flowering_frost_and_move_to_parcel_elevation():
+    days = ['2041-05-10', '2041-07-20', '2042-01-05', '2042-12-01']
+    m = olive.metrics(_daily(days, 38.0, -6.0))
+    assert m['heat40_days'] == 0 and m['frost_days'] == 0
+    hot = olive.metrics(_daily(days, 38.0, -6.0), shift=2.5)      # the cell is higher than the parcel
+    assert hot['heat40_days'] == 2.0                               # 4 days over 2 years
+    assert hot['flower35_days'] == 0.5                             # only 10 May is in the flowering window
+    cold = olive.metrics(_daily(days, 38.0, -6.0), shift=-1.5)
+    assert cold['frost_days'] == 2.0
+    assert m['rain_mm'] == 2.0 and m['water_balance_mm'] == -2
+
+
+def test_climate_is_fetched_once_per_cell_and_a_block_stays_until_the_owner_resumes(tmp_path):
+    cache = tmp_path / 'climate.json'
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        return {'elevation': 300.0, 'daily': _daily(['2041-07-01'], 39.0, 20.0)}
+    a = olive.climate_at(37.51, 27.49, 100, cache_path=cache, fetch=fetch, sleep=lambda s: None)
+    b = olive.climate_at(37.52, 27.51, 100, cache_path=cache, fetch=fetch, sleep=lambda s: None)
+    assert len(calls) == 1 and 'models=' in calls[0]
+    assert a['heat40_days'] == 1.0 and a['shift_c'] == pytest.approx(1.3)   # 200 m lower: warmer
+    assert b['cell'] == a['cell']
+    def blocked(url):
+        raise ResourceBlocked('open_meteo_http_429')
+    with pytest.raises(ResourceBlocked):
+        olive.climate_at(38.4, 26.9, 100, cache_path=cache, fetch=blocked, sleep=lambda s: None)
+    assert olive.climate_blocked(cache)['reason'] == 'open_meteo_http_429'
+    with pytest.raises(ResourceBlocked):                                     # not asked again while stopped
+        olive.climate_at(38.4, 26.9, 100, cache_path=cache, fetch=fetch, sleep=lambda s: None)
+    assert len(calls) == 1
+    assert olive.climate_at(37.5, 27.5, 100, cache_path=cache, fetch=blocked, sleep=lambda s: None)   # a kept cell still answers
+    olive.resume_climate(cache)
+    assert olive.climate_at(38.4, 26.9, 100, cache_path=cache, fetch=fetch, sleep=lambda s: None)
+    assert len(calls) == 2
+
+
+def test_climate_budget_leaves_the_rest_for_another_run(tmp_path):
+    fetch = lambda url: {'elevation': 0, 'daily': _daily(['2041-07-01'], 30.0, 20.0)}
+    budget = olive._Budget(1)
+    assert olive.climate_at(37.5, 27.5, 0, cache_path=tmp_path / 'c.json', fetch=fetch, sleep=lambda s: None, budget=budget)
+    assert olive.climate_at(39.5, 26.5, 0, cache_path=tmp_path / 'c.json', fetch=fetch, sleep=lambda s: None, budget=budget) is None
+
+
+CLIMATE_GOOD = {'heat40_days': 1, 'flower35_days': 0, 'chill_hours': 400, 'frost_days': 0, 'rain_mm': 700}
+SPEC = {**regions.REGIONS['latmos']}
+
+
+def _row(**land):
+    base = {'tkgm': 'found', 'official_area_m2': 50_000, 'property_type': '400 Ağaçlı Zeytinlik', 'parcel_url': 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/3',
+            'parcel_key': '2/3', 'centre': [37.5, 27.5], 'says': {'areas': []},
+            'terrain': {'elevation_m': 300, 'slope_pct': 10, 'faces': 'kuzey'}}
+    base.update(land)
+    return {'listing_id': '1300000001', 'town': 'soke', 'card': {'price_tl': 3_000_000, 'area_m2': 50_000, 'url': 'https://www.sahibinden.com/ilan/x-1300000001/detay'},
+            'detail': {'attributes': {'tapu durumu': 'Müstakil Tapulu'}, 'neighborhood': 'Kisir Mh.'}, 'land': base}
+
+
+def test_a_full_grove_with_good_climate_scores_full():
+    s = olive.score(_row(), SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
+    assert s['total'] == 100 and s['known_max'] == 100 and not s['flags'] and not s['penalties']
+
+
+def test_sit_degree_takes_points_off_and_a_zone_only_shows_red():
+    crit = olive.criteria()
+    first = olive.score(_row(says={'areas': [{'status': '1.Derece Doğal Sit Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
+    assert first['total'] == 75 and any('1.Derece' in f['text'] for f in first['flags'])
+    zone = olive.score(_row(says={'areas': [{'status': 'Nitelikli Doğal Koruma Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
+    assert zone['total'] == 100 and not zone['penalties']
+    assert [f for f in zone['flags'] if f['tone'] == 'bad' and 'elemedi' in f['text']]
+
+
+def test_shared_deed_and_share_of_a_larger_parcel_are_flagged():
+    row = _row(official_area_m2=400_000)
+    row['detail']['attributes']['tapu durumu'] = 'Hisseli Tapu'
+    s = olive.score(row, SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
+    texts = ' '.join(f['text'] for f in s['flags'])
+    assert 'ortaklı' in texts and 'pay satılıyor' in texts
+    area = next(p for p in s['parts'] if p['key'] == 'area_donum')
+    assert area['value'] == 50.0                     # the listing's land, not the whole parcel
+
+
+def test_unknown_values_give_no_points_and_are_listed():
+    row = _row(terrain=None, says=None)
+    s = olive.score(row, SPEC, olive.criteria(), None, 100.0)
+    assert s['known_max'] < 100
+    assert 'eğim %' in s['unknown'] and any('sit' in u for u in s['unknown'])
+
+
+def test_milas_listings_carry_the_mining_law_question():
+    row = _row()
+    row['town'] = 'milas'
+    s = olive.score(row, SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
+    assert any('Geçici 45' in f['text'] for f in s['flags'])
+
+
+def _store(tmp_path, rows):
+    db = regions.region_db(tmp_path / 'regions.sqlite')
+    for i, row in enumerate(rows):
+        db.execute('INSERT INTO listings(region, listing_id, town, card, detail, first_seen, detail_at, land, land_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                   ('latmos', row['listing_id'], row['town'], json.dumps(row['card']), json.dumps(row['detail']), i, 10.0,
+                    json.dumps(row['land']) if row['land'] else None, 20.0 if row['land'] else None))
+    db.commit()
+    return db
+
+
+def test_rank_sorts_best_first_and_keeps_the_score_in_the_region_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(olive, 'climate_blocked', lambda *a: None)
+    good, poor = _row(), _row(official_area_m2=16_000)
+    poor['listing_id'], poor['card'] = '1300000002', {**poor['card'], 'area_m2': 16_000, 'price_tl': 3_000_000}
+    db = _store(tmp_path, [poor, good])
+    rows, stopped = olive.rank('latmos', db=db, climate=lambda *a, **k: CLIMATE_GOOD)
+    assert stopped is None and [r['listing_id'] for r in rows] == ['1300000001', '1300000002']
+    kept = json.loads(db.execute("SELECT score FROM listings WHERE listing_id='1300000001'").fetchone()[0])
+    assert kept['total'] == rows[0]['score']['total'] and kept['climate'] == CLIMATE_GOOD
+    line = olive.line(1, rows[0])
+    assert 'TKGM https://parselsorgu' in line and 'Sahibinden https://www.sahibinden.com/ilan/x-1300000001/detay' in line
+
+
+def test_enrich_reads_the_parcel_and_stops_at_a_block(tmp_path):
+    first, second = _row(), _row()
+    second['listing_id'] = '1300000002'
+    for row in (first, second):
+        row['land'] = None
+        row['detail']['attributes'].update({'ada no': '101', 'parsel no': '2'})
+    db = _store(tmp_path, [first, second])
+    asked = []
+    class Client:
+        def lookup(self, args):
+            asked.append(args)
+            if len(asked) == 2:
+                raise ResourceBlocked('tkgm_http_429')
+            return {'found': True, 'parcel_key': '101/2', 'parcel_url': 'https://parselsorgu.tkgm.gov.tr/#ara/idari/9/101/2', 'official_area_m2': 50_000,
+                    'property_type': 'Zeytinlik', 'geometry': {'ring': [[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]}}
+    result = olive.enrich('latmos', db=db, client_for=lambda p, d: Client(), terrain=lambda ring: {'elevation_m': 250, 'slope_pct': 8})
+    assert result == {'enriched': 1, 'waiting': 1, 'stopped': 'tkgm_http_429'}
+    assert asked[0] == {'neighborhood': 'Kisir Mh.', 'parcel_key': '101/2'}
+    land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='1300000001'").fetchone()[0])
+    assert land['tkgm'] == 'found' and land['terrain']['elevation_m'] == 250 and land['centre'][0] > 37
+    assert db.execute("SELECT land FROM listings WHERE listing_id='1300000002'").fetchone()[0] is None
+
+
+def test_rank_command_prints_notes_then_one_line_per_listing():
+    from verda.agency.commands import region_rank
+    printed = []
+    row = {**_row(), 'score': olive.score(_row(), SPEC, olive.criteria(), CLIMATE_GOOD, 100.0), 'climate': {**CLIMATE_GOOD}}
+    args = SimpleNamespace(region='latmos', top=5, refresh=False, json=False, resume_climate=False)
+    assert region_rank(args, rank=lambda region: ([row], 'open_meteo_http_429'), out=printed.append) == 0
+    assert 'open_meteo_http_429' in printed[0]
+    assert printed[1].startswith('1. 100/100') and 'Sahibinden' in printed[1]

@@ -1,0 +1,33 @@
+{
+  "_note": "Points of the olive-grove research channel (agency/olive.py). Each part gives its points between `zero` and `full` linearly; the parts add up to 100. Sit degrees take points off; the 2012 regulation's zones only show in red (owner's rule, 29 Nov 2026). Change a number here, then run `verda agency-region-rank`.",
+  "climate": {
+    "_period": "2041-2050, mean of the models, corrected to the parcel's own elevation",
+    "heat40_days":   {"label": "40 °C üstü gün / yıl",            "points": 10, "full": 1,   "zero": 12},
+    "flower35_days": {"label": "çiçeklenmede 35 °C üstü gün",     "points": 7,  "full": 0,   "zero": 5},
+    "chill_hours":   {"label": "kış soğuklanması (0-7 °C saat)",  "points": 6,  "full": 350, "zero": 100},
+    "frost_days":    {"label": "-7 °C altı don günü / yıl",       "points": 4,  "full": 0.2, "zero": 3},
+    "rain_mm":       {"label": "yağış mm / yıl",                  "points": 8,  "full": 650, "zero": 350}
+  },
+  "land": {
+    "area_donum":    {"label": "resmî alan (dönüm)",              "points": 10, "full": 50,  "zero": 15},
+    "trees_per_donum": {"label": "tapudaki ağaç / dönüm",         "points": 6,  "full": 8,   "zero": 0},
+    "slope_pct":     {"label": "eğim %",                          "points": 7,  "full": 12,  "zero": 35},
+    "elevation":     {"label": "rakım bandı",                     "points": 4},
+    "aspect":        {"label": "bakı (sıcakta kuzey yüz iyi)",    "points": 3, "hot_from_heat40_days": 3}
+  },
+  "money": {
+    "price_ratio":   {"label": "m² fiyatı / bölge ortancası",      "points": 20, "full": 0.6, "zero": 1.4}
+  },
+  "legal": {
+    "deed":          {"label": "tapu",                            "points": 8,
+                      "values": {"müstakil tapulu": 1.0, "hisseli tapu": 0.25, "kooperatif hisseli tapu": 0.0, "tapu kaydı yok": 0.0}},
+    "tkgm":          {"label": "TKGM'de bulundu, alan tutuyor",    "points": 4},
+    "kind":          {"label": "tapudaki nitelik",                "points": 3}
+  },
+  "sit_penalty": {"first": 25, "second": 12, "third": 5, "zone": 0},
+  "watch_districts": {
+    "Milas": "7554 sayılı kanunun Geçici 45. maddesi Milas-Yatağan linyit sahalarındaki zeytinlikleri madene açtı; parselin o koordinat listesinde olup olmadığı araştırılacak",
+    "Yatağan": "7554 sayılı kanunun Geçici 45. maddesi Milas-Yatağan linyit sahalarındaki zeytinlikleri madene açtı; parselin o koordinat listesinde olup olmadığı araştırılacak"
+  },
+  "unknown": ["su (kuyu izni, DSİ, sulama birliği)", "yol (tescilli yola cephe)", "elektrik", "çevredeki maden/taş ocağı ruhsatı (MAPEG)", "yangın geçmişi", "ağaç yaşı ve çeşidi"]
+}

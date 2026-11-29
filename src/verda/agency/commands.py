@@ -101,6 +101,10 @@ def add_commands(parser, commands):
     rank.add_argument('--refresh', action='store_true', help='First enrich new listings and check them against the sit layer')
     rank.add_argument('--json', action='store_true')
     rank.add_argument('--resume-climate', action='store_true', help="The owner's yes after Open-Meteo said slow down: ask it again (paced)")
+    daily = commands.add_parser('agency-region-daily', help="The olive channel's daily round (scan, parcels, sit, texts, a few road checks, rank); uses a source only when Datça has it free")
+    daily.add_argument('--region', choices=['latmos'], default='latmos')
+    daily.add_argument('--road', type=int, help='Road checks this round (default 8)')
+    daily.add_argument('--resume', action='append', choices=['tkgm', 'says', 'sahibinden'], help="The owner's yes: lift this channel's own stop on a source")
     region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
     region_sit.add_argument('--region', choices=['latmos'], default='latmos')
     sync = commands.add_parser('agency-inbox-sync')
@@ -162,6 +166,17 @@ def run(args):
         return 0
     if command == 'agency-region-rank':
         return region_rank(args)
+    if command == 'agency-region-daily':
+        from verda.agency import olive
+        for resource in args.resume or []:
+            was = olive.resume_channel(resource)
+            print(f'{resource}: kanal durdurması kaldırıldı' + (f" (durmuştu: {was['reason']})" if was else ' (yoktu)'))
+        result = olive.daily(args.region, store, road_cap=olive.DAILY_ROAD if args.road is None else args.road)
+        top = result.pop('top')
+        print(json.dumps(result, ensure_ascii=False))
+        for row in top:
+            print(row)
+        return 0
     if command == 'agency-region-scan':
         from verda.agency import regions
         # Only submits and waits: the agency and browser services already running do the reads, one at a time, in Verda's own tab.

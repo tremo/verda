@@ -241,7 +241,7 @@ Başında `neon:` olan bir Telegram mesajı Mac'teki Antigravity uygulamasında 
 
 ### Zeytinlik araştırma kanalı (Datça'dan ayrı)
 
-Datça dışındaki aramalar (ilki Latmos: Milas, Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu ilçelerinin tamamı) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
+Datça dışındaki aramalar (ilki Muğla-Aydın zeytinlikleri, anahtarı `latmos`: Milas, Menteşe, Seydikemer, Köyceğiz, Kavaklıdere, Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu ilçelerinin tamamı) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
 
 ```bash
 verda agency-region-scan --region latmos       # ilan kartları ve detaylar (çalışan servisler okur)

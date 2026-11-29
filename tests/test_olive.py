@@ -388,3 +388,10 @@ def test_outlines_are_fetched_only_for_found_parcels_without_one(tmp_path):
     asked = []
     got = olive.outlines('latmos', db=db, ring=lambda land: asked.append(land) or [[1, 1], [2, 1], [2, 2], [1, 1]])
     assert got == {'fetched': 1, 'stopped': None} and len(asked) == 1
+
+
+def test_the_mugla_districts_are_searched_with_their_tkgm_names_and_villages():
+    spec, crit = regions.region('latmos'), olive.criteria()
+    assert spec['admin']['mentese'] == ('Muğla', 'Menteşe') and spec['towns']['kavaklidere'] == '/satilik-arsa/mugla-kavaklidere'
+    assert olive.preferred_village({'detail': {'neighborhood': 'Yerkesik Mh.'}}, 'Menteşe', crit) == 'Yerkesik'
+    assert 'Menteşe' not in crit['gi_areas']                                          # no registered olive-oil GI there

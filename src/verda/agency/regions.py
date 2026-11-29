@@ -20,7 +20,7 @@ MAX_PAGES = 30
 # One entry per search. `towns`: the site's own result paths, the only ones a region search may open; the order is the scan order.
 REGIONS = {
     'latmos': {
-        'label': 'Latmos zeytinlikleri',
+        'label': 'Muğla-Aydın zeytinlikleri',
         'towns': {
             'milas': '/satilik-arsa/mugla-milas',
             'karpuzlu': '/satilik-arsa/aydin-karpuzlu',
@@ -30,16 +30,21 @@ REGIONS = {
             'bozdogan': '/satilik-arsa/aydin-bozdogan',
             'yenipazar': '/satilik-arsa/aydin-yenipazar',
             'karacasu': '/satilik-arsa/aydin-karacasu',
+            'mentese': '/satilik-arsa/mugla-mentese',
+            'seydikemer': '/satilik-arsa/mugla-seydikemer',
+            'koycegiz': '/satilik-arsa/mugla-koycegiz',
+            'kavaklidere': '/satilik-arsa/mugla-kavaklidere',
         },
         # TKGM's administrative names for each town (province, district): the parcel lookup asks for them by exact name
         'admin': {'milas': ('Muğla', 'Milas'), 'karpuzlu': ('Aydın', 'Karpuzlu'), 'cine': ('Aydın', 'Çine'),
                   'kocarli': ('Aydın', 'Koçarlı'), 'soke': ('Aydın', 'Söke'), 'bozdogan': ('Aydın', 'Bozdoğan'),
-                  'yenipazar': ('Aydın', 'Yenipazar'), 'karacasu': ('Aydın', 'Karacasu')},
+                  'yenipazar': ('Aydın', 'Yenipazar'), 'karacasu': ('Aydın', 'Karacasu'), 'mentese': ('Muğla', 'Menteşe'),
+                  'seydikemer': ('Muğla', 'Seydikemer'), 'koycegiz': ('Muğla', 'Köyceğiz'), 'kavaklidere': ('Muğla', 'Kavaklıdere')},
         'max_price_tl': 9_000_000,
         'min_area_m2': 20_000,
         'elevation_m': (200, 450),          # memecik quality band; 150-550 still counts in part
         'elevation_soft_m': (150, 550),
-        'bbox': '27.10,37.05,28.85,37.95',  # lon/lat box of the eight towns, for the ministry's sit layer (says.region_check)
+        'bbox': '27.10,36.45,29.60,37.95',  # lon/lat box of the twelve towns, for the ministry's sit layer (says.region_check)
     },
 }
 

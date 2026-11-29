@@ -58,6 +58,9 @@ def migrate_v5(con):
     con.execute('UPDATE agency_meta SET version=5')
 
 
+NO_REVIEW_AGENTS = frozenset({'region'})
+
+
 class EventBus:
     @staticmethod
     def register(con, agents, *, key, target_agent, event_types, source_agents=(), mode='local', wake=False, enabled=True):
@@ -93,8 +96,10 @@ class EventBus:
         recipients={}
         is_outcome=record_kind=='outcome'
         # A conversation with the owner is not work for the supervisor to judge: its answer goes to the owner, nobody is woken.
+        # Nor are the separate region searches (the olive channel): their reads are judged by their own code, never by Datça's supervisor.
+        # A source stop still wakes it, since Datça shares the source.
         if supervisor and task['agent']!=supervisor and task['source']!='chat':
-            wake=(is_outcome and not payload.get('incident_id')) or event_type=='source.blocked'
+            wake=(is_outcome and not payload.get('incident_id') and task['agent'] not in NO_REVIEW_AGENTS) or event_type=='source.blocked'
             recipients[supervisor]=('supervisor',None,wake)
         for row in con.execute('SELECT * FROM record_subscriptions WHERE enabled=1'):
             if row['mode'] not in {'both',task['mode']} or event_type not in json.loads(row['event_types']):continue

@@ -280,3 +280,14 @@ def test_late_result_is_not_acknowledged_by_a_turn_that_never_saw_it(tmp_path):
     assert store.context(task)['received_records'][0]['result']=={'fresh':True}
     store.transition(task,'complete',result={'reviewed':True},now=7)
     assert store.overview()['records']['deliveries'][0]['processed_at']==7
+
+
+def test_a_region_search_read_never_wakes_datcas_supervisor(tmp_path):
+    cfg=config();region=cfg.agents[1].model_copy(update={'key':'region','label':'Region'})
+    cfg=cfg.model_copy(update={'agents':cfg.agents+(region,)})
+    store=AgencyStore(tmp_path/'region.sqlite',cfg,supervisor_agent='manager');store.initialize()
+    registry=Registry(cfg,{'test.read':lambda a:{'read':a['id']}})
+    store.submit(agent='region',objective='Bölge sayfası',inputs={'id':'one'},request_key='region',executor_tool='test.read',now=0)
+    engine=AgentEngine(store,registry,providers={});engine.step(now=1);engine.step(now=3)
+    assert store.dispatch_record_events(mode='local',now=4)==[]
+    assert [t['agent'] for t in store.overview()['tasks']]==['region']

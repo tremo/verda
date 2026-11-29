@@ -244,11 +244,12 @@ verda agency-region-scan --region latmos       # ilan kartları ve detaylar (ça
 verda agency-region-rank --region latmos --refresh   # yeni parseller (TKGM + arazi), sit katmanı, iklim, puan
 ```
 
-Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dosyasındadır:
-- **İklim (35):** 2041-2050 projeksiyonu, Open-Meteo'nun CMIP6 yüksek çözünürlüklü iki modelinin ortalaması, parselin rakımına göre düzeltilmiş. Ölçüler: 40 °C üstü gün sayısı, çiçeklenmede 35 °C üstü gün, kış soğuklanması, don ve yağış.
-- **Arazi (30):** resmî alan, tapudaki ağaç sayısı, eğim, rakım bandı ve bakı.
-- **Fiyat (20):** m² fiyatının bölge ortancasına oranı.
+Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dosyasındadır. Sıralamayı sahibi belirledi: önce ağaçlar ve çeşit, sonra coğrafi işaretli ürün.
+- **Ürün (40):** tapudaki ağaç sayısı 25 puan (800 ağaçta tam), çeşit 10 puan (Memecik mi? satıcıya sorulur, tahmin edilmez), coğrafi işaret alanı 5 puan (sınırı doğrulanmamış tescil yarım puan alır).
+- **Arazi (23):** resmî alan, eğim ve rakım bandı.
+- **Fiyat (22):** m² fiyatının bölge ortancasına oranı.
 - **Hukuk (15):** tapu türü, TKGM eşleşmesi ve nitelik.
+- **İklim (puansız):** 2041-2050 projeksiyonu ve bakı yalnızca bilgi olarak gösterilir.
 
 Sit derecesi puan düşürür (1. derece -25, 2. derece -12, 3. derece -5). 2012 yönetmeliğinin bölgeleri yalnızca kırmızı yazılır, puan düşürmez. Hisseli tapu ve büyük bir parselde pay satışı kırmızı işaretlenir. Bilinmeyen bir değer puan vermez ve "bilinmiyor" listesine girer; tahmin edilmez.
 

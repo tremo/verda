@@ -7,7 +7,8 @@ Three steps, each read-only toward the outside:
   enrich  - the listing's parcel from TKGM (official area, kind, tree count, outline) and its terrain (elevation, slope, aspect);
   climate - the 2041-2050 climate at the parcel from Open-Meteo's climate projections (CMIP6 high-resolution models), one request per
             0.25 degree cell, kept on disk, temperatures corrected from the model cell's elevation to the parcel's own;
-  score   - points out of 100 from olive-criteria.json; what is not known yet is listed, never guessed.
+  score   - points out of 100 from olive-criteria.json, the trees and their variety weighing most; the climate is shown beside the score as
+            information and gives no points (owner, 29 Nov 2026); what is not known yet is listed, never guessed.
 A block (TKGM or Open-Meteo saying slow down) stops the step; nothing is tried around it.
 """
 import json
@@ -30,8 +31,6 @@ LAPSE = 0.0065                     # °C per metre: the model cell's temperature
 CELL = 0.25                        # degrees; the models are ~25 km, so parcels in one cell share one request (and the free daily quota)
 USER_AGENT = 'verda-research'
 DONUM = 1000.0
-NORTH_FACES = {'kuzey', 'kuzeydoğu', 'kuzeybatı'}
-SIDE_FACES = {'doğu', 'batı'}
 
 
 def criteria(path=None):
@@ -309,27 +308,39 @@ def sale_area(card, land):
     return official or listed, None
 
 
+def sale_trees(card, land):
+    """-> (trees the sale buys, how it was counted). The deed's count is for the whole parcel: a share gets its part by area."""
+    trees, official = tree_count(land.get('property_type')), land.get('official_area_m2')
+    if not trees:
+        return None, None
+    area, share_note = sale_area(card, land)
+    if share_note and official:
+        return round(trees * area / official), f'tapudaki {trees} ağacın satılan paya düşeni'
+    return trees, 'tapu kaydındaki sayı' + (f', dönümde {trees / (official / DONUM):.1f}' if official else '')
+
+
 def score(row, spec, crit, climate, median_m2):
     """-> {'total', 'parts', 'penalties', 'flags', 'unknown'}. A part whose value is not known gives no points and is listed under unknown."""
     card, detail, land = row.get('card') or {}, row.get('detail') or {}, row.get('land') or {}
     attrs = detail.get('attributes') or {}
     terrain = land.get('terrain') or {}
     parts, flags, unknown, penalties = [], [], [], []
-    for key, item in crit['climate'].items():
-        if key.startswith('_'):
-            continue
-        value = (climate or {}).get(key)
-        _part(parts, 'climate', key, item, ramp(value, item['full'], item['zero']), value)
+    info = [{'key': key, 'label': item['label'], 'value': (climate or {}).get(key)}       # climate: shown, no points (owner, 29 Nov 2026)
+            for key, item in crit.get('climate_info', {}).items() if not key.startswith('_')]
+    district = spec.get('admin', {}).get(row.get('town'), (None, None))[1]
+    p = crit['product']
+    trees, why = sale_trees(card, land)
+    _part(parts, 'product', 'trees', p['trees'], ramp(trees, p['trees']['full'], p['trees']['zero']), trees, why)
+    _part(parts, 'product', 'variety', p['variety'], None, None)          # nobody has told it yet: a seller question, never guessed from words
+    gi = crit.get('gi_areas', {}).get(district)
+    _part(parts, 'product', 'gi', p['gi'], None if district is None else (1.0 if gi['verified'] else 0.5) if gi else 0.0,
+          gi['name'] if gi else 'yok', None if not gi or gi['verified'] else 'tescil sınırı doğrulanacak')
     area, share_note = sale_area(card, land)
     if share_note:
         flags.append({'tone': 'bad', 'text': share_note})
     c = crit['land']
     _part(parts, 'land', 'area_donum', c['area_donum'], ramp(area / DONUM if area else None, c['area_donum']['full'], c['area_donum']['zero']),
           round(area / DONUM, 1) if area else None, None if land.get('official_area_m2') and not share_note else 'ilandaki alan')
-    trees = tree_count(land.get('property_type'))
-    density = round(trees / (land['official_area_m2'] / DONUM), 1) if trees and land.get('official_area_m2') else None
-    _part(parts, 'land', 'trees_per_donum', c['trees_per_donum'], ramp(density, c['trees_per_donum']['full'], c['trees_per_donum']['zero']),
-          density, f'{trees} ağaç' if trees else None)
     _part(parts, 'land', 'slope_pct', c['slope_pct'], ramp(terrain.get('slope_pct'), c['slope_pct']['full'], c['slope_pct']['zero']), terrain.get('slope_pct'))
     elevation = terrain.get('elevation_m')
     band, soft = spec.get('elevation_m'), spec.get('elevation_soft_m')
@@ -337,9 +348,7 @@ def score(row, spec, crit, climate, median_m2):
     if elevation is not None and band:
         share = 1.0 if band[0] <= elevation <= band[1] else 0.5 if soft and soft[0] <= elevation <= soft[1] else 0.0
     _part(parts, 'land', 'elevation', c['elevation'], share, elevation, f'{band[0]}-{band[1]} m' if band else None)
-    faces, hot = terrain.get('faces'), (climate or {}).get('heat40_days', 0) >= c['aspect']['hot_from_heat40_days']
-    share = None if terrain.get('slope_pct') is None else 1.0 if not faces or not hot else 1.0 if faces in NORTH_FACES else 0.5 if faces in SIDE_FACES else 0.0
-    _part(parts, 'land', 'aspect', c['aspect'], share, faces or ('düz' if terrain else None))
+    info.append({'key': 'aspect', 'label': 'bakı', 'value': terrain.get('faces') or ('düz' if terrain else None)})
     price, m2 = card.get('price_tl'), area
     ratio = round(price / m2 / median_m2, 2) if price and m2 and median_m2 else None
     item = crit['money']['price_ratio']
@@ -373,14 +382,14 @@ def score(row, spec, crit, climate, median_m2):
             flags.append({'tone': 'bad', 'text': f"{area_hit.get('status')} · araştırılacak" + ('' if cut else ', elemedi')})
     if not land.get('says'):
         unknown.append('sit (bakanlık katmanıyla bakılmadı)')
-    district = spec.get('admin', {}).get(row.get('town'), (None, None))[1]
     if district in crit.get('watch_districts', {}):
         flags.append({'tone': 'warn', 'text': crit['watch_districts'][district]})
     unknown += [p['label'] for p in parts if p['points'] is None]
     unknown += crit.get('unknown', [])
     total = sum(p['points'] or 0 for p in parts) + sum(p['points'] for p in penalties)
     known = sum(p['max'] for p in parts if p['points'] is not None)
-    return {'total': round(max(0.0, total), 1), 'known_max': known, 'parts': parts, 'penalties': penalties, 'flags': flags, 'unknown': unknown}
+    return {'total': round(max(0.0, total), 1), 'known_max': known, 'parts': parts, 'penalties': penalties, 'flags': flags, 'unknown': unknown,
+            'info': info}
 
 
 def _load(row):
@@ -428,9 +437,11 @@ def line(i, row):
     area = sale_area(card, land)[0]
     bits = [f"{i}. {s['total']:.0f}/100", f"{place} {land.get('parcel_key') or ''}".strip(), f'{area / DONUM:.1f} dönüm' if area else '?',
             f"{card['price_tl'] / 1e6:.2f} M TL" if card.get('price_tl') else '?']
+    trees = sale_trees(card, land)[0]
+    bits.append(f'{trees} ağaç' if trees else 'ağaç sayısı ?')
     clim = row.get('climate') or {}
     if clim:
-        bits.append(f"2040'lar: {clim['heat40_days']:.0f} gün ≥40 °C, {clim['rain_mm']:.0f} mm")
+        bits.append(f"(bilgi: 2040'larda {clim['heat40_days']:.0f} gün ≥40 °C)")
     bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
     bits.append(f'Sahibinden {sahibinden_url(row)}')

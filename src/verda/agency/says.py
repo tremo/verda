@@ -449,7 +449,9 @@ def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fet
     from verda.agency import regions
     spec = regions.region(region_key)
     now = time.time() if now is None else now
-    data = layer(Path(cache_dir) / f'regions.says-{region_key}.json', now, fetch, bbox=spec['bbox'])
+    # the box is part of the name: a region that grew must not be checked against a copy of its old, smaller box
+    box = hashlib.sha256(spec['bbox'].encode()).hexdigest()[:8]
+    data = layer(Path(cache_dir) / f'regions.says-{region_key}-{box}.json', now, fetch, bbox=spec['bbox'])
     db = db or regions.region_db()
     checked, in_area = 0, []
     for row in db.execute('SELECT listing_id, land FROM listings WHERE region=? AND land IS NOT NULL', (region_key,)).fetchall():

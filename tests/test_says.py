@@ -352,3 +352,16 @@ def test_a_refused_exchange_stops_for_the_owner(tmp_path):
     good = 'https://says.csb.gov.tr/#access_token=T&expires_in=300'
     with pytest.raises(says.LoginStopped, match='says_exchange_refused'):
         says.login(env(tmp_path), opener=FakeLogin(good, exchange={'hasError': True, 'message': 'x', 'data': None}))
+
+
+def test_a_region_that_grew_is_not_checked_against_the_copy_of_its_old_box(tmp_path, monkeypatch):
+    from verda.agency import regions
+    db = regions.region_db(tmp_path / 'regions.sqlite')
+    asked = []
+    fetch = lambda url: asked.append(url) or json.dumps(layer_of(area('1.Derece Doğal Sit Alanı'))).encode()
+    says.region_check('latmos', db=db, cache_dir=tmp_path, now=10.0, fetch=fetch)
+    says.region_check('latmos', db=db, cache_dir=tmp_path, now=11.0, fetch=fetch)
+    assert len(asked) == 1                                                        # the same box: the day's copy
+    monkeypatch.setitem(regions.REGIONS['latmos'], 'bbox', '27.0,37.0,29.0,38.0')
+    says.region_check('latmos', db=db, cache_dir=tmp_path, now=12.0, fetch=fetch)
+    assert len(asked) == 2 and '29.0' in asked[-1]

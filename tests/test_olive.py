@@ -265,3 +265,30 @@ def test_road_check_keeps_the_verdict_and_stops_at_a_block(tmp_path):
     assert seen[0]['neighborhood_id'] == 1 and seen[0]['parcel_key'] == '2/3'
     land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='1300000001'").fetchone()[0])
     assert land['road']['verdict'] == 'all_edges_numbered_neighbors'
+
+
+def test_read_texts_stops_after_three_failures_in_a_row_and_counts_tries(tmp_path):
+    from verda.providers import ProviderError
+    rows = []
+    for i in range(6):
+        row = _row()
+        row['listing_id'] = f'130000001{i}'
+        row['detail']['description'] = 'zeytinlik'
+        rows.append(row)
+    db = _store(tmp_path, rows)
+    class Failing:
+        calls = 0
+        def generate(self, **kw):
+            Failing.calls += 1
+            raise ProviderError('codex_exit_1')
+    assert len(olive.read_texts('latmos', db=db, provider=Failing())['failed']) == 3
+    Failing.calls = 0
+    olive.read_texts('latmos', db=db, provider=Failing(), limit=2)
+    assert Failing.calls == 2
+
+
+def test_seller_text_schema_is_strict():
+    schema = olive.SellerText.model_json_schema()
+    assert schema['additionalProperties'] is False and set(schema['required']) == {'trees', 'variety', 'road', 'water'}
+    assert set(schema['$defs']['_Said']['required']) == {'value', 'quote'}
+    assert all(set(v) == {'$ref'} for v in schema['properties'].values())     # a $ref alone: strict output refuses siblings

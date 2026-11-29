@@ -20,6 +20,9 @@ BBOX = '27.20,36.55,28.00,37.00'                     # the Datça-Marmaris penin
 CACHE_SECONDS = 86400
 COUNTS_FROM = 0.05                                   # less than 5 % of the parcel inside a sit area is a boundary case, not a sit
 DEGREES = {'1': 'first', '2': 'second', '3': 'third'}
+# The zones of the 2012 natural-sit regulation that newer decisions use instead of degrees (e.g. Bafa, 3 Sep 2026). The owner has not studied
+# what each allows yet: a parcel in one is shown in red and researched, never eliminated or cut on that alone.
+ZONES = ('kesin korunacak hassas alan', 'nitelikli doğal koruma alanı', 'sürdürülebilir koruma ve kontrollü kullanım alanı')
 
 
 BLOCKING_CODES = {401, 403, 429}          # the ministry's server asks for a login (401, since about 23 Oct 2026) or says slow down: the source stops, nothing is tried around it
@@ -259,7 +262,15 @@ def _bounds(rings):
 
 def _degree(status):
     text = str(status or '')
-    return DEGREES.get(text[:1]) if text[:1].isdigit() and 'Doğal Sit' in text else None
+    if text[:1].isdigit() and 'Doğal Sit' in text:
+        return DEGREES.get(text[:1])
+    return 'zone' if is_zone(text) else None
+
+
+def is_zone(status):
+    from verda.facts.text import fold
+    text = fold(str(status or ''))
+    return any(fold(zone) in text for zone in ZONES)
 
 
 def overlap(ring, data, steps=48):
@@ -273,7 +284,7 @@ def overlap(ring, data, steps=48):
             x, y = x0 + (i + 0.5) * (x1 - x0) / steps, y0 + (j + 0.5) * (y1 - y0) / steps
             if _inside(x, y, parcel):
                 points.append((x, y))
-    covered = {'first': set(), 'second': set(), 'third': set()}
+    covered = {'first': set(), 'second': set(), 'third': set(), 'zone': set()}
     touched = []
     for feature in data.get('features', []):
         degree = _degree((feature.get('properties') or {}).get('SitDurum'))
@@ -292,9 +303,9 @@ def overlap(ring, data, steps=48):
 
 
 def classify(fractions):
-    """The most restrictive degree that covers at least COUNTS_FROM of the parcel; a sliver is only a boundary case."""
-    for degree in ('first', 'second', 'third'):
-        if fractions[degree] >= COUNTS_FROM:
+    """The most restrictive degree that covers at least COUNTS_FROM of the parcel, then a regulation zone; a sliver is only a boundary case."""
+    for degree in ('first', 'second', 'third', 'zone'):
+        if fractions.get(degree, 0) >= COUNTS_FROM:
             return degree
     return 'boundary' if any(fractions.values()) else 'none'
 
@@ -326,7 +337,7 @@ def sale_parcels(store, listing_id, mode):
     return ([main] if main else []) + [p for p in (listed or []) if p != main]
 
 
-ORDER = ('first', 'second', 'third', 'boundary', 'none')
+ORDER = ('first', 'second', 'third', 'zone', 'boundary', 'none')
 
 
 def check(store, args, mode='local', now=None, fetch=_get):
@@ -358,7 +369,12 @@ def check(store, args, mode='local', now=None, fetch=_get):
         per.append((p, classify(result['fractions']), result))
     parcel, classification, result = min(per, key=lambda x: ORDER.index(x[1]))
     strongest = {'first': '1.', 'second': '2.', 'third': '3.'}.get(classification)
-    areas = [a for a in result['areas'] if strongest and str(a.get('SitDurum', '')).startswith(strongest)] if strongest else result['areas']
+    if strongest:
+        areas = [a for a in result['areas'] if str(a.get('SitDurum', '')).startswith(strongest)]
+    elif classification == 'zone':
+        areas = [a for a in result['areas'] if is_zone(a.get('SitDurum'))]
+    else:
+        areas = result['areas']
     return {**base, 'classification': classification, 'fractions': result['fractions'], 'samples': result['inside'], 'feature_count': len(data['features']),
             'layer_sha256': hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16],
             **({'parcels': [{'parcel_key': p, 'classification': c, 'fractions': r['fractions']} for p, c, r in per]} if len(per) > 1 or per[0][0] else {}),

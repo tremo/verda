@@ -22,7 +22,7 @@ def _row(r):
            'unit_price': round(r['price_tl'] / r['area_m2']) if r.get('price_tl') and r.get('area_m2') else None,
            'score': new.get('score'), 'label': new.get('label'), 'expected_unit_price': new.get('fair_unit_price'), 'gap_pct': new.get('gap_pct'),
            'quality': (new.get('parts') or {}).get('quality'), 'road': new.get('road'), 'state': r.get('state'), 'missing': r.get('missing') or [],
-           'mertur_minutes': r.get('route_minutes_max'), 'owner_mark': r.get('mark'), 'caps': new.get('caps') or [],
+           'mertur_minutes': r.get('route_minutes_max'), 'owner_mark': r.get('mark'), 'caps': new.get('caps') or [], 'conditions': r.get('conditions') or [],
            'tkgm': (r.get('links') or {}).get('tkgm'), 'sahibinden': (r.get('links') or {}).get('sahibinden') or f"https://www.sahibinden.com/{r['listing_id']}"}
     if land.get('slope_pct') is not None:
         out['land'] = {'slope_pct': land['slope_pct'], 'slope_class': land.get('slope_class'), 'faces': land.get('faces'), 'elevation_m': land.get('elevation_m'), 'coast_m': land.get('coast_m')}
@@ -164,11 +164,11 @@ def give_up(store, task_id, now=None):
 
 
 # ---- changes the owner asks for: proposed by the agent, confirmed by the owner, recorded by code ----
-CHANGEABLE = {'access': ('direct', 'existing_easement', 'none'), 'natural_sit': ('none', 'first_degree', 'second_degree', 'third_degree'),
+CHANGEABLE = {'access': ('direct', 'existing_easement', 'none'), 'natural_sit': ('none', 'first_degree', 'second_degree', 'third_degree', 'protected_zone'),
               'archaeological_sit': (True, False), 'shared_title': (True, False), 'user_excluded': (True, False), 'parcel_key': None,
               'ask_choice': ('ask', 'hold')}
 FIELD_TR = {'access': 'yol', 'natural_sit': 'doğal sit', 'archaeological_sit': 'arkeolojik sit', 'shared_title': 'hisseli tapu', 'user_excluded': 'ilgilenmiyorum (ele)', 'parcel_key': 'ada/parsel', 'ask_choice': 'satıcıya soru'}
-VALUE_TR = {'direct': 'var (kadastral yol)', 'existing_easement': 'geçiş hakkı var', 'none': 'yok', 'first_degree': '1. derece', 'second_degree': '2. derece', 'third_degree': '3. derece', True: 'evet', False: 'hayır', 'ask': 'sorulsun', 'hold': 'beklesin'}
+VALUE_TR = {'direct': 'var (kadastral yol)', 'existing_easement': 'geçiş hakkı var', 'none': 'yok', 'first_degree': '1. derece', 'second_degree': '2. derece', 'third_degree': '3. derece', 'protected_zone': 'doğal sit koruma bölgesi', True: 'evet', False: 'hayır', 'ask': 'sorulsun', 'hold': 'beklesin'}
 MAX_CHANGES = 5
 
 

@@ -62,7 +62,7 @@ class ScreeningFacts(BaseModel):
     sale_scope_resolved: bool = False
     shared_title: bool | None = None
     archaeological_sit: bool | None = None
-    natural_sit: Literal["none", "first_degree", "second_degree", "third_degree", "archival_exception", "unknown"] = "unknown"
+    natural_sit: Literal["none", "first_degree", "second_degree", "third_degree", "archival_exception", "protected_zone", "unknown"] = "unknown"
     access: Literal["direct", "existing_easement", "corridor_conditional", "none", "unknown"] = "unknown"
     route_minutes: list[FiniteFloat] = Field(default_factory=list)
     destination_verified: bool = False
@@ -151,7 +151,8 @@ def evaluate(facts: ScreeningFacts, policy: Policy | None = None) -> Decision:
     # never an official ownership assertion or a routine seller question.
     if facts.shared_title is None:
         conditions.append("ownership_not_officially_verified")
-    if facts.natural_sit in {"second_degree", "third_degree", "archival_exception"}:
+    # protected_zone: a zone of the 2012 natural-sit regulation; a condition shown in red, no penalty and no elimination until the owner decides
+    if facts.natural_sit in {"second_degree", "third_degree", "archival_exception", "protected_zone"}:
         conditions.append(f"natural_sit_{facts.natural_sit}")
     if facts.access in {"existing_easement", "corridor_conditional"}:
         conditions.append(f"access_{facts.access}")

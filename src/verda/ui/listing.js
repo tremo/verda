@@ -4,7 +4,7 @@
   const app = document.getElementById('app');
   const FIELD = {price_tl: 'Fiyat', sale_area_m2: 'Alan', sale_scope_resolved: 'Satış kapsamı', parcel_key: 'Ada/Parsel', property_type: 'Nitelik', shared_title: 'Hisseli mi',
     archaeological_sit: 'Arkeolojik sit', natural_sit: 'Doğal sit', access: 'Kadastral yol', route_minutes: 'Mertur süresi', destination_verified: 'Hedef onaylı',
-    route: 'Mertur rotası', sale_area: 'Alan', price: 'Fiyat', legacy_excluded: 'eski sistem eledi', natural_sit_second_degree: 'doğal sit 2. derece', natural_sit_third_degree: 'doğal sit 3. derece', access_existing_easement: 'geçiş hakkı'};
+    route: 'Mertur rotası', sale_area: 'Alan', price: 'Fiyat', legacy_excluded: 'eski sistem eledi', natural_sit_second_degree: 'doğal sit 2. derece', natural_sit_third_degree: 'doğal sit 3. derece', natural_sit_protected_zone: 'doğal sit koruma bölgesi · araştır', access_existing_easement: 'geçiş hakkı'};
   const GRADE = {kullanici: ['Senin kararın', 'acc'], resmi: ['Resmî kayıt', 'ok'], bagimsiz: ['Hesap', 'acc'], beyan: ['Beyan', 'warn'], rapor: ['Varsayım', '']};
   const STATE = {excluded: ['Elendi', 'bad'], outside_search: ['45 dk dışında', 'warn'], research_required: ['Araştırma sürüyor', 'warn'], conditional: ['Koşullu', 'warn'], eligible: ['Ön eleme tamam', 'ok']};
   const ACTION = {'sahibinden.read_listing': 'İlan ayrıntısını oku', 'sahibinden.read_thread': 'Satıcı konuşmasını oku', 'tkgm.lookup': 'Resmî parsel kaydını sorgula', 'geo.route': 'Mertur rotasını hesapla',
@@ -13,16 +13,16 @@
   const SRC = {parcel_key: 'TKGM kaydı', official_area_m2: 'TKGM resmî alan', official_area_matches_listing: 'TKGM parseli bulundu → tek parsel satışı', official_parcel_identified: 'TKGM parseli bulundu → tek parsel satışı',
     property_type: 'TKGM nitelik', price_tl: 'ilandaki fiyat', area_m2: 'ilandaki alan', 'engine:osrm': 'OSRM', 'engine:valhalla': 'Valhalla',
     'absence:no_shared_title_words': 'ilanda hisse sözcüğü yok → hisseli değil varsayıldı', 'attributes.imar durumu': 'ilandaki İmar Durumu', 'attributes.tapu durumu': 'ilandaki Tapu Durumu'};
-  const VALUE = {none: 'yok', first_degree: '1. derece', second_degree: '2. derece', third_degree: '3. derece', archival_exception: 'arşiv istisnası', direct: 'doğrudan kadastral cephe',
+  const VALUE = {none: 'yok', first_degree: '1. derece', second_degree: '2. derece', third_degree: '3. derece', archival_exception: 'arşiv istisnası', protected_zone: 'koruma bölgesi · araştır', direct: 'doğrudan kadastral cephe',
     existing_easement: 'mevcut geçiş hakkı', corridor_conditional: 'koridor (koşullu)', true: 'evet', false: 'hayır'};
   const OPTIONS = {archaeological_sit: [['false', 'hayır'], ['true', 'evet · eler']], shared_title: [['false', 'hayır'], ['true', 'evet']],
-    natural_sit: [['none', 'yok'], ['first_degree', '1. derece'], ['second_degree', '2. derece · −30'], ['third_degree', '3. derece · −30']],
+    natural_sit: [['none', 'yok'], ['first_degree', '1. derece'], ['second_degree', '2. derece · −30'], ['third_degree', '3. derece · −30'], ['protected_zone', 'koruma bölgesi · araştır']],
     access: [['direct', 'doğrudan kadastral cephe'], ['existing_easement', 'mevcut geçiş hakkı · −10'], ['corridor_conditional', 'koridor (koşullu)'], ['none', 'yok']]};
   const CRITERIA = ['parcel_key', 'property_type', 'shared_title', 'archaeological_sit', 'natural_sit', 'access'];
   const EDITABLE = ['parcel_key', 'shared_title', 'archaeological_sit', 'natural_sit', 'access'];
   const show = v => Array.isArray(v) ? v.map(show).join(' · ') : (VALUE[v] ?? (typeof v === 'number' ? v.toLocaleString('tr-TR') : String(v)));
   const tone = (field, v) => field === 'archaeological_sit' ? (v === true ? 'bad' : 'ok') : field === 'shared_title' ? (v === true ? 'bad' : 'ok')
-    : field === 'natural_sit' ? (v === 'none' ? 'ok' : v === 'first_degree' ? 'bad' : v === 'archival_exception' ? 'warn' : 'warn')
+    : field === 'natural_sit' ? (v === 'none' ? 'ok' : v === 'first_degree' || v === 'protected_zone' ? 'bad' : v === 'archival_exception' ? 'warn' : 'warn')
     : field === 'access' ? (v === 'direct' ? 'ok' : v === 'none' ? 'bad' : 'warn') : 'ok';
   const claimsOf = (facts, f) => facts[f] == null ? [] : Array.isArray(facts[f]) ? facts[f] : [facts[f]];
   const sourceOf = c => c.quote || SRC[c.source_ref] || c.source_ref || '';

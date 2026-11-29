@@ -214,7 +214,7 @@ def ranking(store, args, *, mode, status=None):
                        'state': decision.get('state'), 'missing': decision.get('reasons') if decision.get('state') == 'research_required' else [],
                        'price_tl': row['price'], 'area_m2': row['area'], 'neighborhood': row['neighborhood'], 'type': row['type'],
                        'route_minutes_max': route, 'valuation': result['valuation'], 'discount_pct': (result['value'] or {}).get('discount_pct'),
-                       'comparables': (result['value'] or {}).get('comparables', 0), 'penalties': result['penalties'],
+                       'comparables': (result['value'] or {}).get('comparables', 0), 'penalties': result['penalties'], 'conditions': decision.get('conditions') or [],
                        'benchmark_unit_price': (result['value'] or {}).get('benchmark_unit_price'),
                        'benchmark_scope': (result['value'] or {}).get('scope'), 'confidence': (result['value'] or {}).get('confidence'),
                        'needs_clarification': row['id'] in flagged})

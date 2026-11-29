@@ -235,6 +235,10 @@ Yeni durum `.local/agency.sqlite` dosyasındadır. Eski arşiv ve önceki workfl
 - Girdi bekleyen göreve cevap gelince devam etme. Araç çağrısı başlamışken worker kaybolursa belirsiz durum saklanır, kaynak durur; otomatik tekrar yapılmaz.
 - İşlem açıklaması, araç girdisi/çıktısı, görev devri, model sağlayıcısı, çağrı kimliği, kullanım ve prompt sürümü olaylara yazılır. Bunlar modelin iç düşünce kaydı değildir.
 
+### Telegram'dan Neon
+
+Başında `neon:` olan bir Telegram mesajı Mac'teki Antigravity uygulamasında Gemini 4 Neon (High) modeline gider. İlk mesajla birlikte Datça'nın günlük konuları ve son zeytinlik turunun raporu gönderilir. Sonraki `neon:` mesajları aynı konuşmayı sürdürür; `/neon yeni` yeni bir konuşma başlatır. Bağlantı uygulamanın kendi `agentapi` komutuyla ve yerel sunucusuyla (127.0.0.1) kurulur; Antigravity kapalıysa Neon cevap vermez. Neon'a yalnızca okuması söylenir. Verda ona hiçbir araç ya da kayıt yetkisi vermez; Antigravity tarafında bunu uygulamanın kendi izin ayarları sınırlar.
+
 ### Zeytinlik araştırma kanalı (Datça'dan ayrı)
 
 Datça dışındaki aramalar (ilki Latmos) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.

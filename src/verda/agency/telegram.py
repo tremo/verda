@@ -4,13 +4,15 @@ Outbound only: the service asks Telegram for new messages (long polling); nothin
 the owner confirms on this Mac; every other chat gets no answer. The bot's token is read from an env file the owner fills in; this code never
 writes it anywhere and never puts it in a log or an error. Message texts pass through Telegram's servers: that was the owner's choice.
 
-Commands answer from code (no model): /bugun, /liste, /ilan <no>, /durum, /ozet. Anything else is a question for the chat agent (agency/chat.py).
+Commands answer from code (no model): /bugun, /liste, /ilan <no>, /durum, /ozet. A message that starts with "neon:" goes to Antigravity's
+Gemini 4 Neon (High) on this Mac (agency/neon.py), read-only. Anything else is a question for the chat agent (agency/chat.py).
 Nothing here changes a record, sends a seller a message or resumes a source.
 """
 import fcntl
 import http.client
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -33,9 +35,12 @@ LATE_SECONDS = 1800             # a late answer is still delivered within this t
 CHUNK = 3900                    # Telegram takes 4096 characters per message
 BRIEF_FORGET_DAYS = 30           # a topic told this long ago may be told again
 BRIEF_HOUR = 9                  # local hour from which the day's decisions are sent, once a day
+NEON_SECONDS = 900              # Neon's answer is waited for this long
+NEON_PREFIX = re.compile(r'^neon\s*[:,]\s*', re.IGNORECASE)
 STALE_SECONDS = 900             # a bridge that has not reported for this long counts as down
 HELP = ('Verda. Soru sorabilirsin ya da:\n/bugun: bugün senden beklenenler\n/liste: en yüksek puanlı adaylar (/liste 10)\n'
-        '/ilan <ilan no>: bir ilanın özeti\n/durum: sistemin durumu\n/ozet kapat ya da /ozet ac: sabah özetini kapatır, açar\n\n'
+        '/ilan <ilan no>: bir ilanın özeti\n/durum: sistemin durumu\n/ozet kapat ya da /ozet ac: sabah özetini kapatır, açar\n'
+        'neon: <soru>: Antigravity Gemini 4 Neon (High) cevaplar (Mac\'te Antigravity açıkken); /neon yeni: Neon ile yeni konuşma\n\n'
         'Bir ilanın bağlantısını ya da numarasını gönderirsen kayıtlardan değerlendiririm. Bir düzeltme ya da eleme istersen önce sana sorar, "evet" dersen senin kararın olarak kaydederim. Satıcıya mesaj göndermem.')
 STATE_TR = {'eligible': 'taraması bitti, uygun', 'conditional': 'taraması bitti, koşullu', 'research_required': 'araştırılıyor (puan geçici)'}
 MARK_TR = {'shortlist': 'kısa liste', 'maybe': 'belki', 'excluded': 'elendi'}
@@ -130,7 +135,7 @@ def load_state(store):
         data = {}
     return {'chat_id': data.get('chat_id'), 'pending': data.get('pending') or {}, 'offset': int(data.get('offset') or 0), 'brief_day': data.get('brief_day'),
             'brief': data.get('brief', True) is not False, 'waiting': data.get('waiting') or {}, 'confirm': data.get('confirm'),
-            'brief_sent': data.get('brief_sent') or {}, 'olive_sent': data.get('olive_sent')}
+            'brief_sent': data.get('brief_sent') or {}, 'olive_sent': data.get('olive_sent'), 'neon': data.get('neon') or {}}
 
 
 @contextmanager
@@ -351,6 +356,12 @@ class Bridge:
                 if wanted is not None:
                     state['brief'] = wanted
             return self.send(chat_id, f"Sabah özeti {'açık' if state['brief'] else 'kapalı'}." + ('' if wanted is not None else ' Değiştirmek için: /ozet kapat ya da /ozet ac'))
+        if command == '/neon' and rest.lower() in ('yeni', 'sıfırla', 'sifirla'):
+            with changing(self.store) as fresh:
+                fresh['neon'] = {}
+            return self.send(chat_id, 'Neon ile yeni bir konuşma başlayacak; sorunu "neon: ..." diye yaz.')
+        if command == '/neon' or NEON_PREFIX.match(text):
+            return self._neon(chat_id, rest if command == '/neon' else NEON_PREFIX.sub('', text, count=1))
         if text.startswith('/'):
             return self.send(chat_id, HELP)
         asked = state.get('confirm')
@@ -379,6 +390,61 @@ class Bridge:
             state['waiting'][task] = {'chat': chat_id, 'at': now, 'late': False}
         self.questions[task] = text
         self._typing(chat_id)
+
+    def _neon_context(self):
+        from verda.agency import olive
+        parts = ['Datça, bugün senden beklenenler:\n' + chat.today(self.store)['text']]
+        found = olive.pending_report(0, path=self.store.path.parent / olive.REPORT.name)
+        if found:
+            parts.append('Zeytinlik kanalı, son tur:\n' + found[1])
+        return '\n\n'.join(parts)
+
+    def _neon(self, chat_id, text):
+        """Hands the question to Neon; the answer is delivered by tick()."""
+        from verda.agency import neon
+        text = text.strip()
+        if not text:
+            return self.send(chat_id, 'Neon\'a ne soracağını "neon: ..." diye yaz.')
+        if len(text) > chat.QUESTION_MAX:
+            return self.send(chat_id, f'Soru çok uzun ({len(text)} karakter); {chat.QUESTION_MAX} karaktere sığdır.')
+        talk = load_state(self.store)['neon']
+        if talk.get('waiting'):
+            return self.send(chat_id, 'Neon hâlâ önceki soruyu cevaplıyor; bitince yeniden yaz.')
+        try:
+            if talk.get('conversation'):
+                since = neon.steps_count(talk['conversation'])
+                neon.send(talk['conversation'], text)
+                conversation = talk['conversation']
+            else:
+                since, conversation = 0, neon.start(text, self._neon_context())
+        except neon.Unavailable:
+            return self.send(chat_id, "Neon'a ulaşamadım: Mac'te Antigravity uygulaması açık olmalı. Açınca yeniden yaz.")
+        with changing(self.store) as state:
+            state['neon'] = {'conversation': conversation, 'since': since, 'chat': chat_id, 'at': self.now(), 'waiting': True}
+        self._typing(chat_id)
+
+    def _neon_tick(self):
+        from verda.agency import neon
+        talk = load_state(self.store)['neon']
+        if not talk.get('waiting'):
+            return
+        waited = self.now() - talk['at']
+        late = waited > NEON_SECONDS
+        try:
+            outcome, text = neon.reply(talk['conversation'], talk['since'])
+        except neon.Unavailable:
+            outcome, text = 'gone', None
+        if outcome == 'done':
+            note = f'Neon: {text}'
+        elif late or (outcome == 'empty' and waited > 90):
+            note = {'gone': "Neon'un cevabını alamadım: Antigravity kapandı ya da cevap vermiyor.",
+                    'empty': 'Neon cevap yazmadan durdu; Antigravity uygulamasında konuşmaya bakabilirsin.'}.get(
+                outcome, 'Neon 15 dakikadır çalışıyor (Antigravity onay bekliyor olabilir); cevabı Antigravity uygulamasında görebilirsin.')
+        else:
+            return self._typing(talk['chat'])
+        self.send(talk['chat'], note)
+        with changing(self.store) as state:
+            state['neon'] = {**state['neon'], 'waiting': False}
 
     def _offer_pairing(self, state, chat_id, sender, text):
         """An unpaired bot answers /start with a code; the chat becomes the owner's only when that code is confirmed on this Mac."""
@@ -446,6 +512,7 @@ class Bridge:
             self._ask(state['chat_id'], '\n'.join(texts)[:chat.QUESTION_MAX], last)
         self._brief(now)
         self._olive()
+        self._neon_tick()
 
     def _olive(self):
         """The olive channel's nightly report, once per round (the round writes it; this service only delivers it)."""

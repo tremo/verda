@@ -83,7 +83,7 @@ SPEC = {**regions.REGIONS['latmos']}
 def _row(**land):
     base = {'tkgm': 'found', 'official_area_m2': 50_000, 'property_type': '800 Ağaçlı Zeytinlik', 'parcel_url': 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/3',
             'parcel_key': '2/3', 'centre': [37.5, 27.5], 'says': {'areas': []},
-            'terrain': {'elevation_m': 300, 'slope_pct': 10, 'faces': 'kuzey'}}
+            'terrain': {'elevation_m': 300, 'slope_pct': 10, 'faces': 'kuzey'}, 'road': {'verdict': 'corridor_candidate'}}
     base.update(land)
     return {'listing_id': '1300000001', 'town': 'soke', 'card': {'price_tl': 3_000_000, 'area_m2': 50_000, 'url': 'https://www.sahibinden.com/ilan/x-1300000001/detay'},
             'detail': {'attributes': {'tapu durumu': 'Müstakil Tapulu'}, 'neighborhood': 'Kisir Mh.'}, 'land': base}
@@ -91,10 +91,10 @@ def _row(**land):
 
 def test_a_full_grove_gets_everything_but_the_unknown_variety_and_the_unread_gi_boundary():
     s = olive.score(_row(), SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
-    assert s['total'] == 87.5 and s['known_max'] == 90 and not s['flags'] and not s['penalties']
+    assert s['total'] == 92.5 and s['known_max'] == 94 and not s['flags'] and not s['penalties']
     assert 'zeytin çeşidi (Memecik mi?)' in s['unknown']
     gi = next(p for p in s['parts'] if p['key'] == 'gi')
-    assert gi['points'] == 2.5 and gi['why'] == 'tescil sınırı doğrulanacak'
+    assert gi['points'] == 1.5 and gi['why'] == 'tescil sınırı doğrulanacak'
 
 
 def test_climate_is_information_only():
@@ -109,15 +109,15 @@ def test_tree_count_weighs_most():
     crit = olive.criteria()
     many = olive.score(_row(), SPEC, crit, None, 100.0)['total']
     none = olive.score(_row(property_type='Zeytinlik'), SPEC, crit, None, 100.0)['total']
-    assert many - none == 25
+    assert many - none == 20
 
 
 def test_sit_degree_takes_points_off_and_a_zone_only_shows_red():
     crit = olive.criteria()
     first = olive.score(_row(says={'areas': [{'status': '1.Derece Doğal Sit Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert first['total'] == 62.5 and any('1.Derece' in f['text'] for f in first['flags'])
+    assert first['total'] == 67.5 and any('1.Derece' in f['text'] for f in first['flags'])
     zone = olive.score(_row(says={'areas': [{'status': 'Nitelikli Doğal Koruma Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert zone['total'] == 87.5 and not zone['penalties']
+    assert zone['total'] == 92.5 and not zone['penalties']
     assert [f for f in zone['flags'] if f['tone'] == 'bad' and 'elemedi' in f['text']]
 
 
@@ -200,4 +200,68 @@ def test_rank_command_prints_notes_then_one_line_per_listing():
     args = SimpleNamespace(region='latmos', top=5, refresh=False, json=False, resume_climate=False)
     assert region_rank(args, rank=lambda region: ([row], 'open_meteo_http_429'), out=printed.append) == 0
     assert 'open_meteo_http_429' in printed[0]
-    assert printed[1].startswith('1. 8') and '800 ağaç' in printed[1] and 'Sahibinden' in printed[1]
+    assert printed[1].startswith('1. 92') and '800 ağaç' in printed[1] and 'Sahibinden' in printed[1]
+
+
+def test_cheapness_weighs_most():
+    crit = olive.criteria()
+    cheap = olive.score(_row(), SPEC, crit, None, 100.0)['total']          # 60 TL/m² against a median of 100
+    dear = olive.score(_row(), SPEC, crit, None, 40.0)['total']            # 1.5 times the median
+    assert cheap - dear == 35
+
+
+def test_an_enclosed_parcel_gets_no_road_points_and_a_red_flag():
+    row = _row(road={'verdict': 'all_edges_numbered_neighbors'}, said={'road': {'value': 'var', 'quote': 'yola cepheli'}})
+    s = olive.score(row, SPEC, olive.criteria(), None, 100.0)
+    road = next(p for p in s['parts'] if p['key'] == 'road')
+    assert road['points'] == 0 and 'satıcı yol var diyor' in ' '.join(f['text'] for f in s['flags'])
+    unknown = olive.score(_row(road={'verdict': 'inconclusive'}), SPEC, olive.criteria(), None, 100.0)
+    assert 'yol (kadastroda cephe)' in unknown['unknown']
+
+
+def test_the_sellers_tree_count_and_variety_count_when_the_deed_has_none():
+    row = _row(property_type='Zeytinlik', said={'trees': {'count': 400, 'quote': '400 kök zeytin'}, 'variety': {'value': 'Memecik', 'quote': 'memecik'}})
+    s = olive.score(row, SPEC, olive.criteria(), None, 100.0)
+    trees = next(p for p in s['parts'] if p['key'] == 'trees')
+    variety = next(p for p in s['parts'] if p['key'] == 'variety')
+    assert trees['value'] == 400 and trees['points'] == 10 and '400 kök zeytin' in trees['why']
+    assert variety['points'] == 6
+
+
+def test_read_texts_keeps_only_answers_whose_quote_is_in_the_text(tmp_path):
+    row = _row()
+    row['detail']['description'] = 'Bafa gölüne bakan 600 kök memecik zeytin, kuyusu var.'
+    row['detail']['title'] = 'Satılık zeytinlik'
+    db = _store(tmp_path, [row])
+    asked = []
+    class Provider:
+        def generate(self, **kw):
+            asked.append(kw)
+            out = olive.SellerText(trees={'count': 600, 'quote': '600 kök memecik zeytin'}, variety={'value': 'Memecik', 'quote': 'memecik'},
+                                   road={'value': 'var', 'quote': 'asfalta sıfır'}, water={'value': 'kuyu', 'quote': 'kuyusu var'})
+            return SimpleNamespace(output=out)
+    assert olive.read_texts('latmos', db=db, provider=Provider()) == {'read': 1, 'failed': []}
+    said = json.loads(db.execute('SELECT land FROM listings').fetchone()[0])['said']
+    assert said['trees']['count'] == 600 and said['water']['value'] == 'kuyu'
+    assert 'road' not in said                                          # "asfalta sıfır" is not in the text: dropped
+    assert asked[0]['output_type'] is olive.SellerText
+    assert olive.read_texts('latmos', db=db, provider=Provider())['read'] == 0     # read once
+
+
+def test_road_check_keeps_the_verdict_and_stops_at_a_block(tmp_path):
+    first, second = _row(), _row()
+    second['listing_id'] = '1300000002'
+    for row in (first, second):
+        row['land'].pop('road')
+        row['land']['ring'] = [[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]
+    db = _store(tmp_path, [first, second])
+    seen = []
+    def analyse(subject):
+        seen.append(subject)
+        if len(seen) == 2:
+            raise ResourceBlocked('tkgm_http_403')
+        return {'verdict': 'all_edges_numbered_neighbors', 'requests': 9}
+    assert olive.road('latmos', db=db, analyse=analyse) == {'checked': 1, 'stopped': 'tkgm_http_403'}
+    assert seen[0]['neighborhood_id'] == 1 and seen[0]['parcel_key'] == '2/3'
+    land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='1300000001'").fetchone()[0])
+    assert land['road']['verdict'] == 'all_edges_numbered_neighbors'

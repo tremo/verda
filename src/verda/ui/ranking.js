@@ -34,6 +34,7 @@
     out.push(r.provisional ? [(r.missing || []).length > 2 ? (r.missing.length + ' eksik') : (r.missing || []).length ? 'eksik: ' + r.missing.map(x => MISSING[x] || x).join(', ') : 'araştırılıyor', 'warn', (r.missing || []).map(x => MISSING[x] || x).join(', ')]
       : ['ön eleme tamam', 'ok', 'Resmî uygunluk değildir']);
     for (const [k, v] of Object.entries(r.penalties || {})) out.push(['−' + v + ' ' + (PENALTY[k] || k), 'bad', 'Puandan düşen ceza']);
+    if ((r.conditions || []).includes('natural_sit_protected_zone')) out.push(['doğal sit koruma bölgesi · araştır', 'bad', '2012 yönetmeliği bölgesi (Kesin Korunacak / Nitelikli / Sürdürülebilir); elemedi, puandan düşmedi']);
     if (r.needs_clarification) out.push(['netleştirme', 'warn', 'Satıcı cevabı bir alanı netleştirmiyor']);
     return out;
   };

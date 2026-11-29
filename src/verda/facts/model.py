@@ -11,7 +11,7 @@ LISTING = 'sahibinden.read_listing'
 THREAD = 'sahibinden.read_thread'
 SAYS = 'sit.says'                                # the ministry's sit layer against the parcel outline (agency/says.py)
 TEXT_TOOLS = frozenset({LISTING, THREAD})      # tools whose payload carries human text
-NATURAL_SIT = ('none', 'first_degree', 'second_degree', 'third_degree', 'archival_exception')
+NATURAL_SIT = ('none', 'first_degree', 'second_degree', 'third_degree', 'archival_exception', 'protected_zone')
 ACCESS = ('direct', 'existing_easement', 'corridor_conditional', 'none')
 PARCEL = re.compile(r'^(?:0|[1-9]\d{0,5})/[1-9]\d{0,5}$')     # ada/parsel; ada 0 is a parcel outside any block (TKGM shows an empty ada); 0/0 is a placeholder
 

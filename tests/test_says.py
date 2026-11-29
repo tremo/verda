@@ -25,8 +25,11 @@ def test_the_share_of_the_parcel_inside_each_degree_decides_the_class():
     assert says.classify(says.overlap(PARCEL, layer_of(area('2.Derece Doğal Sit Alanı'), corner))['fractions']) == 'first'
     sliver = area('2.Derece Doğal Sit Alanı', 27.45, 27.505, 36.65, 36.85)
     assert says.classify(says.overlap(PARCEL, layer_of(sliver))['fractions']) == 'boundary'          # 5 % of the width: not a sit
-    # areas that are not natural-sit degrees (sensitive-area zones) never make a sit
-    assert says.classify(says.overlap(PARCEL, layer_of(area('Kesin Korunacak Hassas Alan')))['fractions']) == 'none'
+    # the 2012 regulation's zones are their own class (shown in red, researched); a degree still wins; other names make nothing
+    for zone in ('Kesin Korunacak Hassas Alan', 'Nitelikli Doğal Koruma Alanı', 'SÜRDÜRÜLEBİLİR KORUMA VE KONTROLLÜ KULLANIM ALANI'):
+        assert says.classify(says.overlap(PARCEL, layer_of(area(zone)))['fractions']) == 'zone'
+    assert says.classify(says.overlap(PARCEL, layer_of(area('Nitelikli Doğal Koruma Alanı'), area('2.Derece Doğal Sit Alanı')))['fractions']) == 'second'
+    assert says.classify(says.overlap(PARCEL, layer_of(area('Özel Çevre Koruma Bölgesi')))['fractions']) == 'none'
 
 
 def test_only_a_clear_answer_becomes_a_natural_sit_fact():
@@ -312,3 +315,20 @@ def stopped(store):
     with store.transaction() as con:
         row = con.execute("SELECT halted FROM resources WHERE key='says'").fetchone()
     return row['halted'] if row else None
+
+
+def test_a_regulation_zone_is_a_red_condition_never_an_elimination_or_a_cut():
+    from verda.policy import Policy, ScreeningFacts, evaluate
+    got = extract('sit.says', 'o1', 'local', {'listing_id': ID, 'classification': 'zone', 'layer': 'tabiatvarlik:VatandasSitAlani'}, ID)
+    assert [(p.field, p.value) for p in got] == [('natural_sit', 'protected_zone')]
+    decision = evaluate(ScreeningFacts(natural_sit='protected_zone', evidence_refs={'natural_sit': ['o1']}), Policy())
+    assert decision.state != 'excluded' and 'natural_sit_protected_zone' in decision.conditions
+    assert 'natural_sit_protected_zone' not in decision.penalties
+
+
+def test_telegram_writes_the_zone_in_red():
+    from verda.agency import telegram
+    from verda.agency.chat import _row
+    row = lambda conditions: _row({'listing_id': '1000000101', 'conditions': conditions})
+    assert '🔴' in telegram.card(row(['natural_sit_protected_zone']))
+    assert '🔴' not in telegram.card(row(['natural_sit_second_degree']))

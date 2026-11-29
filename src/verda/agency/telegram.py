@@ -251,6 +251,8 @@ def card(row):
         status.append('senin işaretin: ' + MARK_TR.get(row['owner_mark'], row['owner_mark']))
     out.append(' · '.join(status))
     out.extend(str(cap) for cap in row.get('caps') or [])
+    if 'natural_sit_protected_zone' in (row.get('conditions') or []):
+        out.append('🔴 Doğal sit koruma bölgesinde (2012 yönetmeliği bölgesi) · araştırılacak, elemedi')
     return '\n'.join(out)
 
 

@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from statistics import median
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from verda.agency.registry import ResourceBlocked
 
@@ -316,21 +316,25 @@ def road(region_key, *, db=None, analyse=None, now=time.time, limit=None):
 # ---- what the seller wrote: read for its meaning by the model, every answer carried by a quote from the text ---------------------------
 
 
+# Strict structured output (as engine.Decision): every field required, nothing extra; "not said" is null.
 class _Said(BaseModel):
-    value: str | None = Field(None, description='the answer in a few words, or null when the text does not say')
-    quote: str | None = Field(None, description="the seller's own words that say it, copied exactly from the text, or null")
+    model_config = ConfigDict(extra='forbid')
+    value: str | None = Field(description='the answer in a few words, or null when the text does not say')
+    quote: str | None = Field(description="the seller's own words that say it, copied exactly from the text, or null")
 
 
 class _Trees(BaseModel):
-    count: int | None = Field(None, description='number of olive trees on the land for sale, or null when the text does not say')
-    quote: str | None = None
+    model_config = ConfigDict(extra='forbid')
+    count: int | None = Field(description='number of olive trees on the land for sale, or null when the text does not say')
+    quote: str | None = Field(description="the seller's own words that say it, copied exactly, or null")
 
 
 class SellerText(BaseModel):
+    model_config = ConfigDict(extra='forbid')     # no description beside a nested model: strict schemas refuse a $ref with siblings
     trees: _Trees
-    variety: _Said = Field(description='olive variety, e.g. Memecik, Ayvalık, Domat')
-    road: _Said = Field(description="road access as the seller describes it: 'var', 'yok' or a short phrase")
-    water: _Said = Field(description="water on the land (well, spring, irrigation) as the seller describes it")
+    variety: _Said
+    road: _Said
+    water: _Said
 
 
 READ_INSTRUCTIONS = (
@@ -354,20 +358,23 @@ def read_texts(region_key, *, db=None, provider=None, now=time.time, limit=None)
     provider = provider or CodexProvider()
     rows = db.execute('SELECT listing_id, detail, land FROM listings WHERE region=? AND gone=0 AND detail IS NOT NULL AND land IS NOT NULL ORDER BY first_seen',
                       (region_key,)).fetchall()
-    done, failed = 0, []
+    done, failed, tried, in_a_row = 0, [], 0, 0
     for row in rows:
         land, detail = json.loads(row['land']), json.loads(row['detail'])
         if land.get('said') or not (detail.get('description') or '').strip():
             continue
-        if limit is not None and done >= limit:
+        if (limit is not None and tried >= limit) or in_a_row >= 3:      # a model that keeps failing is not asked 60 more times
             break
+        tried += 1
         text = (detail.get('title') or '') + '\n' + detail['description']
         try:
             answer = provider.generate(instructions=READ_INSTRUCTIONS, context={'title': detail.get('title'), 'description': detail['description'][:6000]},
                                        output_type=SellerText, model=None, timeout_seconds=180).output.model_dump()
         except ProviderError as error:
             failed.append((row['listing_id'], str(error)))
+            in_a_row += 1
             continue
+        in_a_row = 0
         said = {'read_at': now(), 'by': 'llm:codex'}
         for key in ('trees', 'variety', 'road', 'water'):
             if _quoted(answer[key], text):

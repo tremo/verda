@@ -352,7 +352,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     blocks = tmp_path / 'blocks.json'
     calls = []
     row = _row()
-    out = olive.daily('latmos', store, blocks=blocks, report=tmp_path / 'report.json',
+    out = olive.daily('latmos', store, blocks=blocks, report=tmp_path / 'report.json', reset=lambda store: {'modem': 'no_command'},
                       scan=lambda: calls.append('scan') or {},
                       enrich_=lambda: calls.append('enrich') or {'enriched': 1, 'stopped': None},
                       outlines_=lambda: {'fetched': 0, 'stopped': None},
@@ -395,3 +395,20 @@ def test_the_mugla_districts_are_searched_with_their_tkgm_names_and_villages():
     assert spec['admin']['mentese'] == ('Muğla', 'Menteşe') and spec['towns']['kavaklidere'] == '/satilik-arsa/mugla-kavaklidere'
     assert olive.preferred_village({'detail': {'neighborhood': 'Yerkesik Mh.'}}, 'Menteşe', crit) == 'Yerkesik'
     assert 'Menteşe' not in crit['gi_areas']                                          # no registered olive-oil GI there
+
+
+def test_a_tkgm_stop_restarts_the_modem_and_the_step_goes_on(tmp_path):
+    store = _agency(tmp_path)
+    blocks = tmp_path / 'blocks.json'
+    answers = iter([{'enriched': 3, 'stopped': 'tkgm_http_403'}, {'enriched': 7, 'stopped': None}])
+    resets = []
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
+                      outlines_=lambda: {'fetched': 0, 'stopped': None}, sit=lambda: {'checked': 0}, read=lambda: {},
+                      rank_=lambda: ([], None), road_cap=0, reset=lambda store: resets.append(1) or {'modem': 'reset', 'probe': 'ok'})
+    assert resets == [1] and out['enrich'] == {'enriched': 7, 'stopped': None} and olive.channel_blocked(blocks) == {}
+    # a restart after which TKGM still refuses: the channel stops TKGM and waits for the owner
+    answers = iter([{'enriched': 0, 'stopped': 'tkgm_http_403'}])
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
+                      outlines_=lambda: {}, sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_cap=0,
+                      reset=lambda store: {'modem': 'reset', 'probe': 'blocked'})
+    assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403' and out['modem'][0]['probe'] == 'blocked'

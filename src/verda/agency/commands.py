@@ -103,7 +103,7 @@ def add_commands(parser, commands):
     rank.add_argument('--resume-climate', action='store_true', help="The owner's yes after Open-Meteo said slow down: ask it again (paced)")
     daily = commands.add_parser('agency-region-daily', help="The olive channel's daily round (scan, parcels, sit, texts, a few road checks, rank); uses a source only when Datça has it free")
     daily.add_argument('--region', choices=['latmos'], default='latmos')
-    daily.add_argument('--road', type=int, help='Road checks this round (default 8)')
+    daily.add_argument('--road', type=int, help='Road checks this round (default: all; 0 = none)')
     daily.add_argument('--resume', action='append', choices=['tkgm', 'says', 'sahibinden'], help="The owner's yes: lift this channel's own stop on a source")
     region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
     region_sit.add_argument('--region', choices=['latmos'], default='latmos')

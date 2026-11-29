@@ -237,7 +237,7 @@ Yeni durum `.local/agency.sqlite` dosyasındadır. Eski arşiv ve önceki workfl
 
 ### Telegram'dan Neon
 
-Başında `neon:` olan bir Telegram mesajı Mac'teki Antigravity uygulamasında Gemini 4 Neon (High) modeline gider. İlk mesajla birlikte Datça'nın günlük konuları ve son zeytinlik turunun raporu gönderilir. Sonraki `neon:` mesajları aynı konuşmayı sürdürür; `/neon yeni` yeni bir konuşma başlatır. Bağlantı uygulamanın kendi `agentapi` komutuyla ve yerel sunucusuyla (127.0.0.1) kurulur; Antigravity kapalıysa Neon cevap vermez. Neon'a yalnızca okuması söylenir. Verda ona hiçbir araç ya da kayıt yetkisi vermez; Antigravity tarafında bunu uygulamanın kendi izin ayarları sınırlar.
+Başında `neon:` olan bir Telegram mesajı Mac'teki Antigravity uygulamasında Gemini 4 Neon (High) modeline gider. İlk mesajla birlikte depo yolu, canlı veritabanlarının yeri ve tabloları (sütunlarıyla) ve sahibin kalıcı kuralları (satıcıya mesaj kapalı, 403/429 aşılmaz, gizli bilgi commit edilmez) gönderilir; cevabı Neon kendisi arar. Sonraki `neon:` mesajları aynı konuşmayı sürdürür; `/neon yeni` yeni bir konuşma başlatır. Bağlantı uygulamanın kendi `agentapi` komutuyla ve yerel sunucusuyla (127.0.0.1) kurulur; Antigravity kapalıysa Neon cevap vermez. Neon'un yetkisi tamdır (sahibinin kararı, 29 Kasım 2026): her komutu onay sormadan çalıştırabilir, depoyu ve canlı kayıtları değiştirebilir.
 
 ### Zeytinlik araştırma kanalı (Datça'dan ayrı)
 

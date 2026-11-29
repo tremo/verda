@@ -5,7 +5,7 @@ the owner confirms on this Mac; every other chat gets no answer. The bot's token
 writes it anywhere and never puts it in a log or an error. Message texts pass through Telegram's servers: that was the owner's choice.
 
 Commands answer from code (no model): /bugun, /liste, /ilan <no>, /durum, /ozet. A message that starts with "neon:" goes to Antigravity's
-Gemini 4 Neon (High) on this Mac (agency/neon.py), read-only. Anything else is a question for the chat agent (agency/chat.py).
+Gemini 4 Neon (High) on this Mac (agency/neon.py), with full access (the owner's choice). Anything else is a question for the chat agent (agency/chat.py).
 Nothing here changes a record, sends a seller a message or resumes a source.
 """
 import fcntl
@@ -392,12 +392,8 @@ class Bridge:
         self._typing(chat_id)
 
     def _neon_context(self):
-        from verda.agency import olive
-        parts = ['Datça, bugün senden beklenenler:\n' + chat.today(self.store)['text']]
-        found = olive.pending_report(0, path=self.store.path.parent / olive.REPORT.name)
-        if found:
-            parts.append('Zeytinlik kanalı, son tur:\n' + found[1])
-        return '\n\n'.join(parts)
+        from verda.agency import neon
+        return neon.guide(self.store.path.parent)
 
     def _neon(self, chat_id, text):
         """Hands the question to Neon; the answer is delivered by tick()."""

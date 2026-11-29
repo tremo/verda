@@ -22,7 +22,7 @@ def test_start_sends_the_rules_and_context_to_neon_high_through_agentapi():
         return subprocess.CompletedProcess(args, 0, json.dumps({'response': {'newConversation': {'conversationId': 'c1'}}}), '')
     assert neon.start('en ucuz hangisi?', 'özet', locate=lambda: ('127.0.0.1:9', 't'), run=run) == 'c1'
     assert seen['args'][1:3] == ['agentapi', 'new-conversation'] and f'--model={neon.MODEL}' in seen['args']
-    assert 'Yalnızca okursun' in seen['args'][-1] and 'en ucuz hangisi?' in seen['args'][-1]
+    assert 'tam yetkin var' in seen['args'][-1] and 'en ucuz hangisi?' in seen['args'][-1]
     assert seen['env']['ANTIGRAVITY_LS_ADDRESS'] == '127.0.0.1:9'
 
 

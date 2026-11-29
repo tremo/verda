@@ -292,3 +292,20 @@ def test_seller_text_schema_is_strict():
     assert schema['additionalProperties'] is False and set(schema['required']) == {'trees', 'variety', 'road', 'water'}
     assert set(schema['$defs']['_Said']['required']) == {'value', 'quote'}
     assert all(set(v) == {'$ref'} for v in schema['properties'].values())     # a $ref alone: strict output refuses siblings
+
+
+def test_road_check_fetches_a_missing_outline_first(tmp_path):
+    row = _row()
+    row['land'].pop('road')
+    row['land']['parcel_url'] = 'https://parselsorgu.tkgm.gov.tr/#ara/idari/42/101/2'
+    db = _store(tmp_path, [row])
+    feature = {'type': 'Feature', 'properties': {'mahalleAd': 'Kisir', 'mahalleId': 42, 'adaNo': '101', 'parselNo': '2', 'alan': '50.000,00', 'nitelik': 'Zeytinlik'},
+               'geometry': {'type': 'Polygon', 'coordinates': [[[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]]}}
+    asked = []
+    ring = lambda land: olive.parcel_ring(land, fetch=lambda url: asked.append(url) or feature, sleep=lambda s: None)
+    result = olive.road('latmos', db=db, analyse=lambda subject: {'verdict': 'corridor_candidate', 'subject': subject}, ring=ring)
+    assert result['checked'] == 1 and asked[0].endswith('/parsel/42/101/2')
+    land = json.loads(db.execute('SELECT land FROM listings').fetchone()[0])
+    assert land['ring'][0] == [27.5, 37.5] and land['road']['verdict'] == 'corridor_candidate'
+    wrong = {**feature, 'properties': {**feature['properties'], 'parselNo': '9'}}
+    assert olive.parcel_ring({'parcel_url': row['land']['parcel_url']}, fetch=lambda url: wrong, sleep=lambda s: None) is None

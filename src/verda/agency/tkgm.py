@@ -145,6 +145,16 @@ class TkgmClient:
             os.replace(tmp, self.cache_path)
         return ident
 
+    def neighborhood_names(self):
+        """TKGM's own neighbourhood names of the client's district (three list requests). -> [name]."""
+        province = exact_admin_id(self._get(BASE + '/idariYapi/ilListe'), self.province)
+        self.sleep(self.delay)
+        district = exact_admin_id(self._get(f'{BASE}/idariYapi/ilceListe/{province}'), self.district)
+        self.sleep(self.delay)
+        payload = self._get(f'{BASE}/idariYapi/mahalleListe/{district}')
+        self.sleep(self.delay)
+        return [str((f.get('properties') or f).get('text')) for f in _features(payload) if (f.get('properties') or f).get('text')]
+
     def lookup_ada_unstated(self, args: dict, advertised_area) -> dict:
         """A listing that gives a parsel no and no ada ("Belirtilmemiş"): ada 0 is asked first and ada 1 only if 0 is not it. A guess is accepted only when
         the official area is the advertised one, because the same parsel number exists under other adas as other land (facts.model.ADA_GUESSES).

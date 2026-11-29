@@ -103,7 +103,8 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
             clients[town] = (client_for or (lambda p, d: TkgmClient(cache_path=Path('.local') / f'regions.tkgm-{d}.json', province=p, district=d)))(province, district)
         return clients[town]
     rows = db.execute('''SELECT listing_id, town, card, detail FROM listings WHERE region=? AND gone=0 AND detail IS NOT NULL
-                         AND (land IS NULL OR land_at < detail_at) ORDER BY first_seen''', (region_key,)).fetchall()
+                         AND (land IS NULL OR land_at < detail_at OR json_extract(land, '$.tkgm') LIKE 'error:ValueError:no single exact%')
+                         ORDER BY first_seen''', (region_key,)).fetchall()
     done, stopped = 0, None
     for row in rows[:limit]:
         detail, card = json.loads(row['detail']), json.loads(row['card'] or '{}')
@@ -114,10 +115,13 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
                 land['tkgm'] = 'no_parcel'
             else:
                 tk = client(row['town'])
-                if args['ada'] is None:
-                    found = tk.lookup_ada_unstated({'neighborhood': args['neighborhood'], 'parsel_no': args['parsel']}, card.get('area_m2'))
-                else:
-                    found = tk.lookup({'neighborhood': args['neighborhood'], 'parcel_key': f"{args['ada']}/{args['parsel']}"})
+                try:
+                    found = _lookup(tk, args, card)
+                except ValueError as error:
+                    if 'no single exact administrative match' not in str(error):
+                        raise
+                    found, named = _lookup_by_tkgm_name(tk, args, card)
+                    land.update(named)
                 land.update(_land_from(found, terrain))
         except ResourceBlocked as blocked:
             stopped = str(blocked)
@@ -129,6 +133,40 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
         db.commit()
         done += 1
     return {'enriched': done, 'waiting': max(0, len(rows) - done), 'stopped': stopped}
+
+
+def _lookup(tk, args, card, neighborhood=None):
+    name = neighborhood or args['neighborhood']
+    if args['ada'] is None:
+        return tk.lookup_ada_unstated({'neighborhood': name, 'parsel_no': args['parsel']}, card.get('area_m2'))
+    return tk.lookup({'neighborhood': name, 'parcel_key': f"{args['ada']}/{args['parsel']}"})
+
+
+def name_candidates(name, names):
+    """TKGM names that are the listing's name written another way: one contains the other (Gözkaya/Gözkayası, Sazlı/Sazlıköy,
+    Çeşmeköy/Çeşme, Görle/Aşağıgörle). At most 3; more means the name says too little."""
+    from verda.agency.tkgm import clean_neighborhood, fold
+    want = fold(clean_neighborhood(name)).replace(' ', '')
+    if len(want) < 4:
+        return []
+    hits = [n for n in names if (lambda have: have and (want in have or have in want) and len(have) >= 4)(fold(n).replace(' ', '').replace('.', ''))]
+    return hits if 0 < len(hits) <= 3 else []
+
+
+def _lookup_by_tkgm_name(tk, args, card):
+    """TKGM is the reference (owner, 29 Nov 2026): a listing whose neighbourhood TKGM writes differently is looked up under TKGM's
+    names, and kept only when exactly one of them holds the parcel with the advertised area (the ada-0 rule's tolerance)."""
+    from verda.facts.model import area_matches
+    tried, matched = [], []
+    for name in name_candidates(args['neighborhood'], tk.neighborhood_names()):
+        found = _lookup(tk, args, card, neighborhood=name)
+        tried.append({'name': name, 'found': found.get('found'), 'official_area_m2': found.get('official_area_m2')})
+        if found.get('found') and area_matches(found.get('official_area_m2'), card.get('area_m2')):
+            matched.append((name, found))
+    note = {'name_from_listing': args['neighborhood'], 'tkgm_names_tried': tried}
+    if len(matched) == 1:
+        return matched[0][1], {**note, 'tkgm_name': matched[0][0]}
+    return {'found': False}, {**note, 'tkgm_name': None}
 
 
 def _land_from(found, terrain):

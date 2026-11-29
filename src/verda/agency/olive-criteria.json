@@ -201,5 +201,9 @@
       "Çaltıözü",
       "Korubükü"
     ]
+  },
+  "tkgm_modem_reset": {
+    "allowed": true,
+    "_note": "Owner, 29 Nov 2026: no daily cap; when TKGM stops (403/429, its per-IP daily limit) restart the modem (TKGM's own advice) and go on, at most MAX_RESETS times a round."
   }
 }

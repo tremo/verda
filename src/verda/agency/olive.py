@@ -651,9 +651,10 @@ REPORT = Path('.local') / 'regions.report.json'      # the last round's report; 
 LEASE_PREFIX = 'region:'        # owner value this channel writes into the agency's resources table; nothing else uses it
 LEASE_HOLD = 1800               # a lease older than this is a crashed round of ours and is cleared
 TKGM_GAP = 45                   # the same pause Datça's own TKGM tools leave after a call
-DAILY_ROAD = 8                  # parcels per day: ~50 TKGM requests each, so ~400 a day
+DAILY_ROAD = None               # no daily cap (owner, 29 Nov 2026): TKGM's per-IP limit is met with a modem restart instead
 DAILY_READ = 30                 # seller texts per day for the model
-DAILY_ENRICH = 40               # new parcels looked up per day (a few requests each)
+DAILY_ENRICH = None             # no cap either
+MAX_RESETS = 6                  # modem restarts in one round at most; then the channel stops TKGM and waits for the owner
 
 
 class SourceBusy(Exception):
@@ -723,7 +724,7 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
 
 
 def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
-          read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time):
+          read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
     from verda.agency import regions
@@ -735,6 +736,21 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
         if why:
             out['skipped'][resource] = why
         return why is None
+    resets = out.setdefault('modem', [])
+    allowed = (crit or criteria()).get('tkgm_modem_reset', {}).get('allowed', False)
+    def tkgm_run(step):
+        """Runs a TKGM step; on TKGM's per-IP stop (403/429) restarts the modem (TKGM's own advice, the owner's yes on 29 Nov 2026) and
+        runs it again from where it stopped, while the line came back with TKGM answering normally."""
+        while True:
+            result = step()
+            reason = result.get('stopped') or ''
+            if not reason.startswith('tkgm_http_') or not allowed or len(resets) >= MAX_RESETS:
+                return result
+            from verda.agency import recovery
+            done = (reset or recovery.reset_modem)(store)
+            resets.append({k: done.get(k) for k in ('modem', 'probe', 'address_changed', 'why', 'error')})
+            if done.get('modem') != 'reset' or done.get('probe') != 'ok':
+                return result
     def stop(resource, reason):
         if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
@@ -745,7 +761,7 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
     if free('tkgm'):
         try:
             with lease():
-                result = (enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH)))()
+                result = tkgm_run(enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH)))
         except SourceBusy as busy:
             result = {'enriched': 0, 'stopped': str(busy)}
         out['enrich'] = result
@@ -753,7 +769,7 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
     if free('tkgm'):
         try:
             with lease():
-                out['outlines'] = (outlines_ or (lambda: outlines(region_key)))()
+                out['outlines'] = tkgm_run(outlines_ or (lambda: outlines(region_key)))
         except SourceBusy as busy:
             out['outlines'] = {'fetched': 0, 'stopped': str(busy)}
         stop('tkgm', out['outlines'].get('stopped'))
@@ -765,8 +781,9 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
             stop('says', str(blocked))
     out['read'] = (read or (lambda: read_texts(region_key, limit=read_cap)))()
     rows, _ = (rank_ or (lambda: rank(region_key)))()
-    if free('tkgm') and road_cap:
-        result = (road_ or (lambda order: road(region_key, limit=road_cap, order=order, lease=lease)))([r['listing_id'] for r in rows])
+    if free('tkgm') and road_cap != 0:
+        order = [r['listing_id'] for r in rows]
+        result = tkgm_run(lambda: (road_ or (lambda o: road(region_key, limit=road_cap, order=o, lease=lease)))(order))
         out['road'] = result
         stop('tkgm', result.get('stopped'))
         if result.get('checked'):

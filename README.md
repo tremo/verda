@@ -261,12 +261,12 @@ Sahibinin köy listesi (`preferred_villages`, olive-criteria.json) puan vermez: 
 
 Sit derecesi puan düşürür (1. derece -25, 2. derece -12, 3. derece -5). 2012 yönetmeliğinin bölgeleri yalnızca kırmızı yazılır, puan düşürmez. Hisseli tapu ve büyük bir parselde pay satışı kırmızı işaretlenir. Bilinmeyen bir değer puan vermez ve "bilinmiyor" listesine girer; tahmin edilmez.
 
-**Günlük tur:** `com.verda.olive-daily` (launchd) her gece 03:30'da `verda agency-region-daily --region latmos` çalıştırır. Tur sırayla şunları yapar: yeni ilanlar, en çok 40 yeni parsel, sit, en çok 30 ilan metni, ardından sıralamada en üstteki 8 parselin yol taraması (~400 TKGM isteği) ve son sıralama. Datça'yla çakışmamak için şu kurallar geçerli:
+**Günlük tur:** `com.verda.olive-daily` (launchd) her gece 03:30'da `verda agency-region-daily --region latmos` çalıştırır. Tur sırayla şunları yapar: yeni ilanlar, yeni parseller, sit, en çok 30 ilan metni, ardından en üstteki parsellerden başlayarak bütün parsellerin yol taraması ve son sıralama. TKGM için günlük sınır yoktur: TKGM IP başına günlük sınıra ulaşıp 403/429 verirse modem yeniden başlatılır (TKGM'nin kendi önerisi, sahibinin 29 Kasım 2026 kararı, `tkgm_modem_reset`), TKGM normal cevap verirse adım kaldığı yerden sürer; bir turda en çok 6 kez. Datça'yla çakışmamak için şu kurallar geçerli:
 - Sahibinden okumaları Datça'nın kuyruğundan ve kaynak kilidinden geçer (öncelik 8).
 - TKGM'ye Datça'nın `tkgm` kaynağını kilitleyerek gidilir: Datça o sırada sorguluyorsa tur bekler, bittikten sonra Datça'nın her zamanki 45 saniyelik arası bırakılır.
 - Datça'da durdurulmuş bir kaynak (`halted` ya da açık olay) o gün atlanır. Kanal Datça'nın durdurmasını kaldırmaz ve modemi yeniden başlatmaz.
 - Turun raporu (ne yapıldı, ne atlandı, ilk 10 ilan linkleriyle) Telegram servisiyle eşleşmiş sohbete bir kez gönderilir.
-- Kanalın kendisi 403/429 alırsa o kaynağı `.local/regions.blocks.json`'a yazar ve sahibi `--resume tkgm` diyene kadar kullanmaz.
+- Modem yeniden başlatıldıktan sonra da 403/429 alınırsa ya da Sahibinden/sit haritası durdurursa kanal o kaynağı `.local/regions.blocks.json`'a yazar ve sahibi `--resume tkgm` diyene kadar kullanmaz.
 
 Open-Meteo bir hücreyi bir kez verir, cevap saklanır, istekler arasında 200 saniye beklenir. 429 gelirse durum kayda geçer ve sahibi `--resume-climate` diyene kadar yeniden sorulmaz.
 

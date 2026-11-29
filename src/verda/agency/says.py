@@ -459,11 +459,19 @@ def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fet
         centre = land.get('centre')
         if not centre:
             continue
-        hits = status_at(centre[1], centre[0], data)
-        land['says'] = {'checked_at': now, 'method': 'parcel_centre', 'areas': hits}
+        if land.get('ring'):
+            # the whole parcel, as Datça does: an area counts from COUNTS_FROM of the parcel; a sliver is only a boundary case
+            found = overlap(land['ring'], data)
+            hits = [{'status': a.get('SitDurum'), 'name': a.get('Adi') or a.get('Ad'), 'decision_no': a.get('KararNo'),
+                     'decision_date': a.get('KararTarih'), 'share': a['share']} for a in found['areas']]
+            land['says'] = {'checked_at': now, 'method': 'parcel_outline', 'areas': [h for h in hits if h['share'] >= COUNTS_FROM],
+                            'boundary': [h for h in hits if h['share'] < COUNTS_FROM], 'class': classify(found['fractions'])}
+        else:
+            hits = status_at(centre[1], centre[0], data)
+            land['says'] = {'checked_at': now, 'method': 'parcel_centre', 'areas': hits}
         db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
         checked += 1
-        if hits:
-            in_area.append((row['listing_id'], [h['status'] for h in hits]))
+        if land['says']['areas']:
+            in_area.append((row['listing_id'], [h['status'] for h in land['says']['areas']]))
     db.commit()
     return {'checked': checked, 'in_area': in_area, 'layer_areas': len(data['features'])}

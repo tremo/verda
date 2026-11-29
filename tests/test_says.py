@@ -365,3 +365,22 @@ def test_a_region_that_grew_is_not_checked_against_the_copy_of_its_old_box(tmp_p
     monkeypatch.setitem(regions.REGIONS['latmos'], 'bbox', '27.0,37.0,29.0,38.0')
     says.region_check('latmos', db=db, cache_dir=tmp_path, now=12.0, fetch=fetch)
     assert len(asked) == 2 and '29.0' in asked[-1]
+
+
+def test_a_region_parcel_with_an_outline_is_checked_whole_and_a_sliver_is_only_a_boundary(tmp_path):
+    from verda.agency import regions
+    db = regions.region_db(tmp_path / 'regions.sqlite')
+    layer = layer_of(area('1.Derece Doğal Sit Alanı'))
+    poly = layer['features'][0]['geometry']['coordinates'][0]
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    x1, y0, y1 = max(xs), min(ys), max(ys)
+    w = (y1 - y0)
+    sliver = [[x1 - w * 0.03, y0], [x1 + w, y0], [x1 + w, y1], [x1 - w * 0.03, y1], [x1 - w * 0.03, y0]]   # ~3 % inside
+    inside = [[x1 - w * 0.6, y0], [x1 + w * 0.4, y0], [x1 + w * 0.4, y1], [x1 - w * 0.6, y1], [x1 - w * 0.6, y0]]  # ~60 % inside
+    for lid, ring in (('111', sliver), ('222', inside)):
+        db.execute('INSERT INTO listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid, json.dumps({'centre': [y0, x1 + w], 'ring': ring})))
+    db.commit()
+    got = says.region_check('latmos', db=db, cache_dir=tmp_path, now=10.0, fetch=lambda url: json.dumps(layer).encode())
+    assert got['in_area'] == [('222', ['1.Derece Doğal Sit Alanı'])]
+    edge = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='111'").fetchone()['land'])['says']
+    assert edge['method'] == 'parcel_outline' and edge['areas'] == [] and edge['boundary'][0]['status'] == '1.Derece Doğal Sit Alanı'

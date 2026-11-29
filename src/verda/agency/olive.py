@@ -538,6 +538,11 @@ def score(row, spec, crit, climate, median_m2):
             penalties.append({'text': area_hit.get('status'), 'points': -cut})
         if degree in ('first', 'zone'):
             flags.append({'tone': 'bad', 'text': f"{area_hit.get('status')} · araştırılacak" + ('' if cut else ', elemedi')})
+    edge = (land.get('says') or {}).get('boundary') or []
+    if edge:
+        flags.append({'tone': 'warn', 'text': 'sit alanı sınırında: ' + ', '.join(str(h.get('status')) for h in edge)})
+    if (land.get('says') or {}).get('method') == 'parcel_centre':
+        unknown.append('sit yalnız parselin ortasında bakıldı (sınır yok)')
     if not land.get('says'):
         unknown.append('sit (bakanlık katmanıyla bakılmadı)')
     if district in crit.get('watch_districts', {}):
@@ -623,6 +628,11 @@ def line(i, row):
             f"{card['price_tl'] / 1e6:.2f} M TL" if card.get('price_tl') else '?']
     trees = sale_trees(card, land)[0]
     bits.append(f'{trees} ağaç' if trees else 'ağaç sayısı ?')
+    ground = land.get('terrain') or {}
+    if ground.get('elevation_m') is not None:
+        bits.append(f"{ground['elevation_m']:.0f} m, %{ground.get('slope_pct', 0):.0f} eğim" + (f", {ground['faces']}" if ground.get('faces') else ''))
+    sit = land.get('says')
+    bits.append('sit ?' if not sit else ('sit: ' + ', '.join(str(h.get('status')) for h in sit['areas'])) if sit.get('areas') else 'sit yok')
     clim = row.get('climate') or {}
     if clim:
         bits.append(f"(bilgi: 2040'larda {clim['heat40_days']:.0f} gün ≥40 °C)")
@@ -712,7 +722,7 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
     return lease
 
 
-def daily(region_key, store, *, scan=None, enrich_=None, sit=None, read=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
+def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
           read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
@@ -740,6 +750,13 @@ def daily(region_key, store, *, scan=None, enrich_=None, sit=None, read=None, ro
             result = {'enriched': 0, 'stopped': str(busy)}
         out['enrich'] = result
         stop('tkgm', result.get('stopped'))
+    if free('tkgm'):
+        try:
+            with lease():
+                out['outlines'] = (outlines_ or (lambda: outlines(region_key)))()
+        except SourceBusy as busy:
+            out['outlines'] = {'fetched': 0, 'stopped': str(busy)}
+        stop('tkgm', out['outlines'].get('stopped'))
     if free('says'):
         try:
             out['sit'] = {'checked': (sit or (lambda: says.region_check(region_key)))()['checked']}
@@ -758,6 +775,28 @@ def daily(region_key, store, *, scan=None, enrich_=None, sit=None, read=None, ro
     if report:
         write_report(out, path=report)
     return out
+
+
+def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
+    """The TKGM outline of found parcels that were stored without one (needed to check the whole parcel for sit). -> summary."""
+    from verda.agency import regions
+    db = db or regions.region_db()
+    fetched, stopped = 0, None
+    for row in db.execute("SELECT listing_id, land FROM listings WHERE region=? AND gone=0 AND land IS NOT NULL", (region_key,)).fetchall():
+        land = json.loads(row['land'])
+        if land.get('ring') or land.get('tkgm') != 'found' or fetched >= limit:
+            continue
+        try:
+            got = ring(land)
+        except ResourceBlocked as blocked:
+            stopped = str(blocked)
+            break
+        if got:
+            land['ring'] = got
+            db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+            db.commit()
+            fetched += 1
+    return {'fetched': fetched, 'stopped': stopped}
 
 
 SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası'}

@@ -355,6 +355,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     out = olive.daily('latmos', store, blocks=blocks, report=tmp_path / 'report.json',
                       scan=lambda: calls.append('scan') or {},
                       enrich_=lambda: calls.append('enrich') or {'enriched': 1, 'stopped': None},
+                      outlines_=lambda: {'fetched': 0, 'stopped': None},
                       sit=lambda: calls.append('sit') or {'checked': 1},
                       read=lambda: calls.append('read') or {'read': 1},
                       rank_=lambda: (calls.append('rank') or [dict(row, score={'total': 50, 'flags': [], 'parts': {}})], None),
@@ -363,7 +364,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     assert ('road', ['1300000001']) in calls
     assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403'
     calls.clear()
-    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {},
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {}, outlines_=lambda: calls.append('outlines') or {},
                       sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_=lambda o: calls.append('road') or {})
     assert calls == [] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # only the owner's --resume lifts it
     assert olive.resume_channel('tkgm', path=blocks)['reason'] == 'tkgm_http_403' and olive.channel_blocked(blocks) == {}
@@ -376,3 +377,14 @@ def test_a_listing_in_the_owners_villages_is_marked_without_points():
     assert olive.preferred_village(row, 'Milas', crit) is None                          # same name elsewhere does not count
     assert olive.preferred_village({'detail': {'neighborhood': 'Şenköy Mh.'}}, 'Karpuzlu', crit) == 'Şenköy'
     assert regions.region('latmos')['admin']['bozdogan'] == ('Aydın', 'Bozdoğan')
+
+
+def test_outlines_are_fetched_only_for_found_parcels_without_one(tmp_path):
+    first, second = _row(), _row()
+    second['listing_id'] = '1300000002'
+    first['land'].pop('ring', None)
+    second['land']['ring'] = [[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]
+    db = _store(tmp_path, [first, second])
+    asked = []
+    got = olive.outlines('latmos', db=db, ring=lambda land: asked.append(land) or [[1, 1], [2, 1], [2, 2], [1, 1]])
+    assert got == {'fetched': 1, 'stopped': None} and len(asked) == 1

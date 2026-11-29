@@ -132,6 +132,61 @@
     "Karpuzlu": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
       "verified": false
+    },
+    "Bozdoğan": {
+      "name": "Aydın Memecik Zeytinyağı (AB)",
+      "verified": false
+    },
+    "Yenipazar": {
+      "name": "Aydın Memecik Zeytinyağı (AB)",
+      "verified": false
+    },
+    "Karacasu": {
+      "name": "Aydın Memecik Zeytinyağı (AB)",
+      "verified": false
     }
+  },
+  "preferred_villages": {
+    "_note": "The owner's list of villages (29 Nov 2026), by district; a listing there is marked 'tercihli köy' (information, no points). A name in brackets is another spelling.",
+    "Milas": [
+      "Çomakdağ (Kızılağaç)",
+      "Kısırlar",
+      "Şenköy",
+      "Gölyaka",
+      "Sakarkaya"
+    ],
+    "Koçarlı": [
+      "Mersinbelen",
+      "Bağarcık",
+      "Satılar",
+      "Birci",
+      "Yağcıdere"
+    ],
+    "Söke": [
+      "Demirçay",
+      "Kaykıllı (Kaygıllı)",
+      "Arslanyaylası",
+      "Bayırdamı"
+    ],
+    "Karpuzlu": [
+      "Yağşılar",
+      "Tekeler",
+      "Meriçler",
+      "Şenköy",
+      "Umcular",
+      "Işıklar"
+    ],
+    "Bozdoğan": [
+      "Olukbaşı",
+      "Körteke"
+    ],
+    "Yenipazar": [
+      "Karaçakal",
+      "Eğridere"
+    ],
+    "Karacasu": [
+      "Güzelbeyli",
+      "Dedeler"
+    ]
   }
 }

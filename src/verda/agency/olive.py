@@ -542,6 +542,9 @@ def score(row, spec, crit, climate, median_m2):
         unknown.append('sit (bakanlık katmanıyla bakılmadı)')
     if district in crit.get('watch_districts', {}):
         flags.append({'tone': 'warn', 'text': crit['watch_districts'][district]})
+    village = preferred_village(row, district, crit)
+    if village:
+        flags.append({'tone': 'good', 'text': f'tercihli köy: {village}'})
     unknown += [p['label'] for p in parts if p['points'] is None]
     unknown += crit.get('unknown', [])
     total = sum(p['points'] or 0 for p in parts) + sum(p['points'] for p in penalties)
@@ -588,10 +591,33 @@ def sahibinden_url(row):
     return url if url and url.startswith('https://www.sahibinden.com/') else f"https://www.sahibinden.com/{row['listing_id']}"
 
 
+def _fold(text):
+    import unicodedata
+    text = str(text or '').replace('İ', 'i').replace('I', 'ı').lower()
+    return unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode()
+
+
+def place_of(row):
+    card = row.get('card') or {}
+    return ((row.get('detail') or {}).get('neighborhood') or (card.get('neighborhood') or '').split('\n')[-1]).replace(' Mh.', '')
+
+
+def preferred_village(row, district, crit):
+    """The owner's listed village the listing is in (its neighbourhood name, any listed spelling), else None."""
+    place = _fold(place_of(row))
+    if not place:
+        return None
+    for entry in crit.get('preferred_villages', {}).get(district, []):
+        names = [entry.split(' (')[0]] + ([entry.split(' (')[1].rstrip(')')] if ' (' in entry else [])
+        if any(_fold(n) and _fold(n) in place for n in names):
+            return entry
+    return None
+
+
 def line(i, row):
     """One listing on one line, its TKGM and Sahibinden links with it."""
     card, land, s = row.get('card') or {}, row.get('land') or {}, row['score']
-    place = ((row.get('detail') or {}).get('neighborhood') or (card.get('neighborhood') or '').split('\n')[-1]).replace(' Mh.', '')
+    place = place_of(row)
     area = sale_area(card, land)[0]
     bits = [f"{i}. {s['total']:.0f}/100", f"{place} {land.get('parcel_key') or ''}".strip(), f'{area / DONUM:.1f} dönüm' if area else '?',
             f"{card['price_tl'] / 1e6:.2f} M TL" if card.get('price_tl') else '?']
@@ -600,6 +626,7 @@ def line(i, row):
     clim = row.get('climate') or {}
     if clim:
         bits.append(f"(bilgi: 2040'larda {clim['heat40_days']:.0f} gün ≥40 °C)")
+    bits += [f'⭐ {f["text"]}' for f in s['flags'] if f['tone'] == 'good']
     bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
     bits.append(f'Sahibinden {sahibinden_url(row)}')

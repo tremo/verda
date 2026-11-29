@@ -81,7 +81,7 @@ SPEC = {**regions.REGIONS['latmos']}
 
 
 def _row(**land):
-    base = {'tkgm': 'found', 'official_area_m2': 50_000, 'property_type': '400 Ağaçlı Zeytinlik', 'parcel_url': 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/3',
+    base = {'tkgm': 'found', 'official_area_m2': 50_000, 'property_type': '800 Ağaçlı Zeytinlik', 'parcel_url': 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/3',
             'parcel_key': '2/3', 'centre': [37.5, 27.5], 'says': {'areas': []},
             'terrain': {'elevation_m': 300, 'slope_pct': 10, 'faces': 'kuzey'}}
     base.update(land)
@@ -89,17 +89,35 @@ def _row(**land):
             'detail': {'attributes': {'tapu durumu': 'Müstakil Tapulu'}, 'neighborhood': 'Kisir Mh.'}, 'land': base}
 
 
-def test_a_full_grove_with_good_climate_scores_full():
+def test_a_full_grove_gets_everything_but_the_unknown_variety_and_the_unread_gi_boundary():
     s = olive.score(_row(), SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
-    assert s['total'] == 100 and s['known_max'] == 100 and not s['flags'] and not s['penalties']
+    assert s['total'] == 87.5 and s['known_max'] == 90 and not s['flags'] and not s['penalties']
+    assert 'zeytin çeşidi (Memecik mi?)' in s['unknown']
+    gi = next(p for p in s['parts'] if p['key'] == 'gi')
+    assert gi['points'] == 2.5 and gi['why'] == 'tescil sınırı doğrulanacak'
+
+
+def test_climate_is_information_only():
+    crit = olive.criteria()
+    hot = {**CLIMATE_GOOD, 'heat40_days': 30, 'rain_mm': 200}
+    assert olive.score(_row(), SPEC, crit, hot, 100.0)['total'] == olive.score(_row(), SPEC, crit, CLIMATE_GOOD, 100.0)['total']
+    info = {i['key']: i['value'] for i in olive.score(_row(), SPEC, crit, hot, 100.0)['info']}
+    assert info['heat40_days'] == 30 and info['aspect'] == 'kuzey'
+
+
+def test_tree_count_weighs_most():
+    crit = olive.criteria()
+    many = olive.score(_row(), SPEC, crit, None, 100.0)['total']
+    none = olive.score(_row(property_type='Zeytinlik'), SPEC, crit, None, 100.0)['total']
+    assert many - none == 25
 
 
 def test_sit_degree_takes_points_off_and_a_zone_only_shows_red():
     crit = olive.criteria()
     first = olive.score(_row(says={'areas': [{'status': '1.Derece Doğal Sit Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert first['total'] == 75 and any('1.Derece' in f['text'] for f in first['flags'])
+    assert first['total'] == 62.5 and any('1.Derece' in f['text'] for f in first['flags'])
     zone = olive.score(_row(says={'areas': [{'status': 'Nitelikli Doğal Koruma Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert zone['total'] == 100 and not zone['penalties']
+    assert zone['total'] == 87.5 and not zone['penalties']
     assert [f for f in zone['flags'] if f['tone'] == 'bad' and 'elemedi' in f['text']]
 
 
@@ -111,6 +129,8 @@ def test_shared_deed_and_share_of_a_larger_parcel_are_flagged():
     assert 'ortaklı' in texts and 'pay satılıyor' in texts
     area = next(p for p in s['parts'] if p['key'] == 'area_donum')
     assert area['value'] == 50.0                     # the listing's land, not the whole parcel
+    trees = next(p for p in s['parts'] if p['key'] == 'trees')
+    assert trees['value'] == 100 and 'satılan paya' in trees['why']   # 800 trees on 400 dönüm, 50 sold
 
 
 def test_unknown_values_give_no_points_and_are_listed():
@@ -180,4 +200,4 @@ def test_rank_command_prints_notes_then_one_line_per_listing():
     args = SimpleNamespace(region='latmos', top=5, refresh=False, json=False, resume_climate=False)
     assert region_rank(args, rank=lambda region: ([row], 'open_meteo_http_429'), out=printed.append) == 0
     assert 'open_meteo_http_429' in printed[0]
-    assert printed[1].startswith('1. 100/100') and 'Sahibinden' in printed[1]
+    assert printed[1].startswith('1. 8') and '800 ağaç' in printed[1] and 'Sahibinden' in printed[1]

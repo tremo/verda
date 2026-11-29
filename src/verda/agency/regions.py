@@ -27,15 +27,19 @@ REGIONS = {
             'cine': '/satilik-arsa/aydin-cine',
             'kocarli': '/satilik-arsa/aydin-kocarli',
             'soke': '/satilik-arsa/aydin-soke',
+            'bozdogan': '/satilik-arsa/aydin-bozdogan',
+            'yenipazar': '/satilik-arsa/aydin-yenipazar',
+            'karacasu': '/satilik-arsa/aydin-karacasu',
         },
         # TKGM's administrative names for each town (province, district): the parcel lookup asks for them by exact name
         'admin': {'milas': ('Muğla', 'Milas'), 'karpuzlu': ('Aydın', 'Karpuzlu'), 'cine': ('Aydın', 'Çine'),
-                  'kocarli': ('Aydın', 'Koçarlı'), 'soke': ('Aydın', 'Söke')},
+                  'kocarli': ('Aydın', 'Koçarlı'), 'soke': ('Aydın', 'Söke'), 'bozdogan': ('Aydın', 'Bozdoğan'),
+                  'yenipazar': ('Aydın', 'Yenipazar'), 'karacasu': ('Aydın', 'Karacasu')},
         'max_price_tl': 9_000_000,
         'min_area_m2': 20_000,
         'elevation_m': (200, 450),          # memecik quality band; 150-550 still counts in part
         'elevation_soft_m': (150, 550),
-        'bbox': '27.10,37.05,28.30,37.85',  # lon/lat box of the five towns, for the ministry's sit layer (says.region_check)
+        'bbox': '27.10,37.05,28.85,37.95',  # lon/lat box of the eight towns, for the ministry's sit layer (says.region_check)
     },
 }
 

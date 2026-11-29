@@ -367,3 +367,12 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
                       sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_=lambda o: calls.append('road') or {})
     assert calls == [] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # only the owner's --resume lifts it
     assert olive.resume_channel('tkgm', path=blocks)['reason'] == 'tkgm_http_403' and olive.channel_blocked(blocks) == {}
+
+
+def test_a_listing_in_the_owners_villages_is_marked_without_points():
+    crit = olive.criteria()
+    row = {'card': {'neighborhood': 'Aydın\nSöke\nKaygıllı Mh.'}, 'detail': {}}
+    assert olive.preferred_village(row, 'Söke', crit) == 'Kaykıllı (Kaygıllı)'
+    assert olive.preferred_village(row, 'Milas', crit) is None                          # same name elsewhere does not count
+    assert olive.preferred_village({'detail': {'neighborhood': 'Şenköy Mh.'}}, 'Karpuzlu', crit) == 'Şenköy'
+    assert regions.region('latmos')['admin']['bozdogan'] == ('Aydın', 'Bozdoğan')

@@ -241,7 +241,7 @@ Başında `neon:` olan bir Telegram mesajı Mac'teki Antigravity uygulamasında 
 
 ### Zeytinlik araştırma kanalı (Datça'dan ayrı)
 
-Datça dışındaki aramalar (ilki Latmos) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
+Datça dışındaki aramalar (ilki Latmos: Milas, Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu ilçelerinin tamamı) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
 
 ```bash
 verda agency-region-scan --region latmos       # ilan kartları ve detaylar (çalışan servisler okur)
@@ -256,6 +256,8 @@ Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dos
 - **İklim (puansız):** 2041-2050 projeksiyonu ve bakı yalnızca bilgi olarak gösterilir.
 
 `verda agency-region-read` ilan metnini model ile okur ve ağaç sayısı, çeşit, yol ve su için satıcının kendi sözünü alıntılar. Alıntısı metinde bulunmayan cevap atılır. `verda agency-region-road` yol taramasını yapar: yavaştır, istekler 5 saniye arayla gider ve TKGM durdurursa tarama da durur.
+
+Sahibinin köy listesi (`preferred_villages`, olive-criteria.json) puan vermez: o köylerdeki ilan "⭐ tercihli köy" diye işaretlenir.
 
 Sit derecesi puan düşürür (1. derece -25, 2. derece -12, 3. derece -5). 2012 yönetmeliğinin bölgeleri yalnızca kırmızı yazılır, puan düşürmez. Hisseli tapu ve büyük bir parselde pay satışı kırmızı işaretlenir. Bilinmeyen bir değer puan vermez ve "bilinmiyor" listesine girer; tahmin edilmez.
 

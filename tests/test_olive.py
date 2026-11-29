@@ -352,7 +352,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     blocks = tmp_path / 'blocks.json'
     calls = []
     row = _row()
-    out = olive.daily('latmos', store, blocks=blocks,
+    out = olive.daily('latmos', store, blocks=blocks, report=tmp_path / 'report.json',
                       scan=lambda: calls.append('scan') or {},
                       enrich_=lambda: calls.append('enrich') or {'enriched': 1, 'stopped': None},
                       sit=lambda: calls.append('sit') or {'checked': 1},
@@ -363,7 +363,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     assert ('road', ['1300000001']) in calls
     assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403'
     calls.clear()
-    out = olive.daily('latmos', store, blocks=blocks, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {},
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {},
                       sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_=lambda o: calls.append('road') or {})
     assert calls == [] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # only the owner's --resume lifts it
     assert olive.resume_channel('tkgm', path=blocks)['reason'] == 'tkgm_http_403' and olive.channel_blocked(blocks) == {}

@@ -610,6 +610,7 @@ def line(i, row):
 
 
 BLOCKS = Path('.local') / 'regions.blocks.json'
+REPORT = Path('.local') / 'regions.report.json'      # the last round's report; the Telegram service sends it once
 LEASE_PREFIX = 'region:'        # owner value this channel writes into the agency's resources table; nothing else uses it
 LEASE_HOLD = 1800               # a lease older than this is a crashed round of ours and is cleared
 TKGM_GAP = 45                   # the same pause Datça's own TKGM tools leave after a call
@@ -685,7 +686,7 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
 
 
 def daily(region_key, store, *, scan=None, enrich_=None, sit=None, read=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
-          read_cap=DAILY_READ, blocks=BLOCKS, now=time.time):
+          read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
     from verda.agency import regions
@@ -727,4 +728,51 @@ def daily(region_key, store, *, scan=None, enrich_=None, sit=None, read=None, ro
         if result.get('checked'):
             rows, _ = (rank_ or (lambda: rank(region_key)))()
     out['top'] = [line(i, r) for i, r in enumerate(rows[:10], 1)]
+    if report:
+        write_report(out, path=report)
     return out
+
+
+SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası'}
+
+
+def report_text(out):
+    """The round in a few lines for the owner, then the ten best with their links."""
+    lines = [f"Zeytinlik turu ({regions_label(out['region'])}), {time.strftime('%d.%m %H:%M', time.localtime(out['at']))}"]
+    scan = out.get('scan') or {}
+    if scan:
+        lines.append(f"Yeni/değişen ilan detayı: {scan.get('details_read') or 0}" + (f", kalkan ilan: {scan['gone']}" if scan.get('gone') else '')
+                     + (f" (durdu: {scan['stopped']})" if scan.get('stopped') else ''))
+    if out.get('enrich', {}).get('enriched'):
+        lines.append(f"Yeni parsel: {out['enrich']['enriched']}")
+    said = out.get('read') or {}
+    if said.get('read'):
+        lines.append(f"Okunan ilan metni: {said['read']}")
+    road_ = out.get('road') or {}
+    if road_:
+        lines.append(f"Yol taraması: {road_.get('checked') or 0} parsel" + (f" (durdu: {road_['stopped']})" if road_.get('stopped') else ''))
+    for resource, why in (out.get('skipped') or {}).items():
+        word = SKIP_WORDS.get(resource, resource)
+        lines.append(f"{word} kullanılmadı: kanal durdurdu ({why.split(':', 1)[1]}); devam için senin onayın gerek" if why.startswith('channel_stop:')
+                     else f"{word} kullanılmadı: Datça tarafında durmuş ({why})")
+    lines.append('')
+    lines += out.get('top') or ['Sıralamada ilan yok.']
+    return '\n'.join(lines)
+
+
+def regions_label(region_key):
+    from verda.agency import regions
+    return regions.region(region_key)['label']
+
+
+def write_report(out, *, path=REPORT):
+    Path(path).write_text(json.dumps({'at': out['at'], 'text': report_text(out)}, ensure_ascii=False))
+
+
+def pending_report(sent_at, *, path=REPORT):
+    """-> (at, text) of a report newer than the one already sent, else None."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return (data['at'], data['text']) if data.get('at') and data['at'] > (sent_at or 0) else None

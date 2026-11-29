@@ -369,3 +369,21 @@ def test_a_change_the_owner_asks_for_is_recorded_only_after_his_yes_and_as_his_o
     assert api.texts()[-1] == 'Onay süresi doldu; değişikliği yeniden iste.'
     with store.transaction() as con:
         assert con.execute("SELECT count(*) FROM claims WHERE status='withdrawn'").fetchone()[0] == 0
+
+
+def test_the_olive_rounds_report_is_sent_once_per_round(tmp_path, monkeypatch):
+    from verda.agency import olive
+    store, _, api, clock, bridge = paired(tmp_path, monkeypatch)
+    path = store.path.parent / olive.REPORT.name
+    out = {'region': 'latmos', 'at': clock() - 60, 'skipped': {'tkgm': 'channel_stop:tkgm_http_403'}, 'scan': {'details_read': 3},
+           'top': ['1. 74/100 · Köy 1/2 · TKGM https://parselsorgu.tkgm.gov.tr/#ara/idari/1/1/2 · Sahibinden https://www.sahibinden.com/1300000001']}
+    olive.write_report(out, path=path)
+    bridge.tick()
+    bridge.tick()
+    reports = [t for t in api.texts() if t.startswith('Zeytinlik turu')]
+    assert len(reports) == 1
+    assert 'TKGM kullanılmadı: kanal durdurdu (tkgm_http_403); devam için senin onayın gerek' in reports[0]
+    assert 'Yeni/değişen ilan detayı: 3' in reports[0] and 'sahibinden.com/1300000001' in reports[0]
+    olive.write_report({**out, 'at': clock()}, path=path)                                  # the next round: sent again
+    bridge.tick()
+    assert len([t for t in api.texts() if t.startswith('Zeytinlik turu')]) == 2

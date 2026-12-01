@@ -684,6 +684,10 @@ def line(i, row):
     clim = row.get('climate') or {}
     if clim:
         bits.append(f"(bilgi: 2040'larda {clim['heat40_days']:.0f} gün ≥40 °C)")
+    parts = s.get('parts') if isinstance(s.get('parts'), list) else []
+    gi = next((p for p in parts if isinstance(p, dict) and p.get('key') == 'gi' and (p.get('points') or 0) > 0), None)
+    if gi:
+        bits.append(f"🏅 {gi['value']}")
     bits += [f'⭐ {f["text"]}' for f in s['flags'] if f['tone'] == 'good']
     bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')

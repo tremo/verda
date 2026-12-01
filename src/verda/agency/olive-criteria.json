@@ -118,38 +118,38 @@
     "ağaç yaşı"
   ],
   "gi_areas": {
-    "_note": "District -> registered name. verified: the boundary was read as that district; otherwise half points until the TÜRKPATENT file is read.",
+    "_note": "District -> registered name. verified: boundary confirmed from EUR-Lex Single Documents and TÜRKPATENT (Milas: Reg. (EU) 2020/2194, TÜRKPATENT 201; Aydın Memecik: OJ C/2023/384, Reg. (EU) 2024/445, TÜRKPATENT 535, all 17 districts of Aydın).",
     "Milas": {
       "name": "Milas Zeytinyağı (AB menşe adı)",
       "verified": true
     },
     "Söke": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     },
     "Çine": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     },
     "Koçarlı": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     },
     "Karpuzlu": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     },
     "Bozdoğan": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     },
     "Yenipazar": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     },
     "Karacasu": {
       "name": "Aydın Memecik Zeytinyağı (AB)",
-      "verified": false
+      "verified": true
     }
   },
   "preferred_villages": {

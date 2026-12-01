@@ -89,12 +89,12 @@ def _row(**land):
             'detail': {'attributes': {'tapu durumu': 'Müstakil Tapulu'}, 'neighborhood': 'Kisir Mh.'}, 'land': base}
 
 
-def test_a_full_grove_gets_everything_but_the_unknown_variety_and_the_unread_gi_boundary():
+def test_a_full_grove_gets_everything_but_the_unknown_variety():
     s = olive.score(_row(), SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
-    assert s['total'] == 92.5 and s['known_max'] == 94 and not s['flags'] and not s['penalties']
+    assert s['total'] == 94.0 and s['known_max'] == 94 and not s['flags'] and not s['penalties']
     assert 'zeytin çeşidi (Memecik mi?)' in s['unknown']
     gi = next(p for p in s['parts'] if p['key'] == 'gi')
-    assert gi['points'] == 1.5 and gi['why'] == 'tescil sınırı doğrulanacak'
+    assert gi['points'] == 3.0 and 'why' not in gi
 
 
 def test_climate_is_information_only():
@@ -119,9 +119,9 @@ def test_first_and_second_degree_sit_leave_the_list_and_third_or_nitelikli_cost_
         assert s['excluded'] and any('elendi' in f['text'] for f in s['flags'])
     third = olive.score(_row(says={'areas': [{'status': '3.Derece Doğal Sit Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
     zone = olive.score(_row(says={'areas': [{'status': 'Nitelikli Doğal Koruma Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert third['total'] == zone['total'] == 72.5 and not third['excluded'] and zone['penalties'][0]['points'] == -20
+    assert third['total'] == zone['total'] == 74.0 and not third['excluded'] and zone['penalties'][0]['points'] == -20
     soft = olive.score(_row(says={'areas': [{'status': 'Sürdürülebilir Koruma ve Kontrollü Kullanım Alanı'}]}), SPEC, crit, CLIMATE_GOOD, 100.0)
-    assert soft['total'] == 92.5 and any('puan düşmedi' in f['text'] for f in soft['flags'])
+    assert soft['total'] == 94.0 and any('puan düşmedi' in f['text'] for f in soft['flags'])
 
 
 def test_shared_deed_and_share_of_a_larger_parcel_are_flagged():
@@ -203,7 +203,10 @@ def test_rank_command_prints_notes_then_one_line_per_listing():
     args = SimpleNamespace(region='latmos', top=5, refresh=False, json=False, resume_climate=False)
     assert region_rank(args, rank=lambda region: ([row], 'open_meteo_http_429'), out=printed.append) == 0
     assert 'open_meteo_http_429' in printed[0]
-    assert printed[1].startswith('1. 92') and '800 ağaç' in printed[1] and 'Sahibinden' in printed[1]
+    assert printed[1].startswith('1. 94') and '800 ağaç' in printed[1] and '🏅 Aydın Memecik Zeytinyağı (AB)' in printed[1] and 'Sahibinden' in printed[1]
+    outside = {**_row(), 'town': 'mentese'}
+    outside['score'] = olive.score(outside, SPEC, olive.criteria(), CLIMATE_GOOD, 100.0)
+    assert '🏅' not in olive.line(1, outside)
 
 
 def test_cheapness_weighs_most():

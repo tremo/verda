@@ -110,3 +110,30 @@ def test_a_scan_stops_at_the_first_job_that_does_not_complete(tmp_path, monkeypa
     monkeypatch.setattr(regions, '_state', lambda store, key: {'id': 'x', 'state': 'blocked', 'reason': 'unusual_access'})
     result = regions.scan(fake, 'latmos', db=regions.region_db(tmp_path / 'r.sqlite'), sleep=lambda s: None)
     assert result['stopped'] == 'milas p1: unusual_access' and len(submitted) == 1          # nothing is tried around a stop
+
+
+def test_a_completed_town_scan_marks_missing_listings_gone_and_restores_returning_ones(tmp_path, monkeypatch):
+    db = regions.region_db(tmp_path / 'r.sqlite')
+    second = {**CARD, 'listing_id': '9000000078', 'url': 'https://www.sahibinden.com/ilan/test-9000000078/detay'}
+    regions.remember_cards(db, 'latmos', 'milas', [CARD, second], now=1.0)
+    db.execute('UPDATE listings SET detail_at=2.0')
+    db.commit()
+
+    fake = type('Store', (), {'submit': lambda self, **kwargs: None})()
+    monkeypatch.setattr(regions, '_state', lambda store, key: {'id': 'x', 'state': 'complete', 'reason': None})
+    # Incomplete (stopped) town scan must not mark anything gone
+    monkeypatch.setattr(regions, '_receipt', lambda store, tid, tool: None)
+    stopped = regions.scan(fake, 'latmos', db=db, towns=['milas'], read_details=False, sleep=lambda s: None)
+    assert stopped['gone'] == 0
+    assert db.execute("SELECT count(*) FROM listings WHERE gone=1").fetchone()[0] == 0
+
+    # Completed town scan with only CARD marks `second` as gone
+    monkeypatch.setattr(regions, '_receipt', lambda store, tid, tool: page_receipt(cards=(CARD,)))
+    done = regions.scan(fake, 'latmos', db=db, towns=['milas'], read_details=False, sleep=lambda s: None)
+    assert done['gone'] == 1 and done['towns']['milas']['gone'] == 1
+    assert db.execute("SELECT gone FROM listings WHERE listing_id='9000000078'").fetchone()[0] == 1
+    assert db.execute("SELECT gone FROM listings WHERE listing_id='9000000077'").fetchone()[0] == 0
+
+    # If `second` reappears later, remember_cards restores gone=0
+    regions.remember_cards(db, 'latmos', 'milas', [second], now=5.0)
+    assert db.execute("SELECT gone FROM listings WHERE listing_id='9000000078'").fetchone()[0] == 0

@@ -126,7 +126,7 @@ def remember_cards(db, region_key, town, cards, now):
             db.execute('INSERT INTO listings(region, listing_id, town, card, first_seen, last_seen) VALUES(?,?,?,?,?,?)',
                        (region_key, card['listing_id'], town, json.dumps(card, ensure_ascii=False), now, now))
         else:
-            db.execute('UPDATE listings SET card=?, last_seen=?, town=? WHERE region=? AND listing_id=?',
+            db.execute('UPDATE listings SET card=?, last_seen=?, town=?, gone=0 WHERE region=? AND listing_id=?',
                        (json.dumps(card, ensure_ascii=False), now, town, region_key, card['listing_id']))
         if card.get('price_tl'):
             last = db.execute('SELECT price_tl FROM prices WHERE region=? AND listing_id=? ORDER BY at DESC LIMIT 1', (region_key, card['listing_id'])).fetchone()
@@ -137,6 +137,18 @@ def remember_cards(db, region_key, town, cards, now):
             wanted.append(card['listing_id'])
     db.commit()
     return wanted
+
+
+def mark_gone(db, region_key, town, seen_ids):
+    """Mark active listings of a completely scanned town that were no longer in its results as gone. -> count marked."""
+    seen = set(seen_ids)
+    active = [r['listing_id'] for r in db.execute('SELECT listing_id FROM listings WHERE region=? AND town=? AND gone=0', (region_key, town))]
+    missing = [lid for lid in active if lid not in seen]
+    for lid in missing:
+        db.execute('UPDATE listings SET gone=1 WHERE region=? AND listing_id=?', (region_key, lid))
+    if missing:
+        db.commit()
+    return len(missing)
 
 
 # ---- the scan: submits read jobs; the running services do them (one tab, shared pace and stop rules) -------------------------------------
@@ -177,6 +189,7 @@ def scan(store, region_key, *, step=lambda: None, sleep=time.sleep, db=None, sca
     wanted = []
     for town in towns or list(spec['towns']):
         pages = cards = 0
+        seen, complete = set(), False
         for page in range(1, MAX_PAGES + 1):
             key = f'region:{region_key}:{scan_id}:{town}:p{page}'
             store.submit(agent='region', objective=f'{spec["label"]}: {town} sayfa {page}', request_key=key, executor_tool='region.search',
@@ -188,10 +201,14 @@ def scan(store, region_key, *, step=lambda: None, sleep=time.sleep, db=None, sca
                 break
             pages += 1
             cards += len(receipt['listings'])
+            seen.update(c['listing_id'] for c in receipt['listings'])
             wanted += [i for i in remember_cards(db, region_key, town, receipt['listings'], now()) if i not in wanted]
             if not receipt['has_more']:
+                complete = True
                 break
-        summary['towns'][town] = {'pages': pages, 'cards': cards}
+        gone_here = mark_gone(db, region_key, town, seen) if complete and not summary['stopped'] else 0
+        summary['gone'] += gone_here
+        summary['towns'][town] = {'pages': pages, 'cards': cards, **({'gone': gone_here} if gone_here else {})}
         if summary['stopped']:
             break
     if read_details and not summary['stopped']:

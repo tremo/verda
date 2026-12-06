@@ -113,7 +113,38 @@ def region_db(path=None):
         if column not in columns:
             con.execute(f'ALTER TABLE listings ADD COLUMN {column} {kind}')
     con.execute('''CREATE TABLE IF NOT EXISTS scans(id TEXT PRIMARY KEY, region TEXT NOT NULL, started_at REAL, finished_at REAL, summary TEXT)''')
+    # The owner's word on a listing from the dashboard (★ Kısa liste / ☆ Belki / Ele), the same three as on a Datça listing. 'excluded' takes the
+    # listing off the report and the board's default view; the score is still kept.
+    con.execute('''CREATE TABLE IF NOT EXISTS decisions(region TEXT NOT NULL, listing_id TEXT NOT NULL, decision TEXT NOT NULL, at TEXT,
+                   recorded_at REAL NOT NULL, PRIMARY KEY(region, listing_id))''')
     return con
+
+
+def region_of(db, listing_id):
+    """The region a listing id belongs to in the region store, else None (a Datça listing, or one never seen)."""
+    row = db.execute('SELECT region FROM listings WHERE listing_id=? LIMIT 1', (str(listing_id),)).fetchone()
+    return row['region'] if row else None
+
+
+def set_decision(db, region_key, listing_id, decision, at, now):
+    """'' takes the decision back. -> True when something changed."""
+    old = db.execute('SELECT decision, at FROM decisions WHERE region=? AND listing_id=?', (region_key, str(listing_id))).fetchone()
+    if not decision:
+        if old is None:
+            return False
+        db.execute('DELETE FROM decisions WHERE region=? AND listing_id=?', (region_key, str(listing_id)))
+        return True
+    if old is not None and old['decision'] == decision and old['at'] == at:
+        return False
+    db.execute('INSERT INTO decisions(region, listing_id, decision, at, recorded_at) VALUES(?,?,?,?,?) '
+               'ON CONFLICT(region, listing_id) DO UPDATE SET decision=excluded.decision, at=excluded.at, recorded_at=excluded.recorded_at',
+               (region_key, str(listing_id), decision, at, now))
+    return True
+
+
+def decisions(db, region_key):
+    """{listing_id: decision} for one region."""
+    return {r['listing_id']: r['decision'] for r in db.execute('SELECT listing_id, decision FROM decisions WHERE region=?', (region_key,))}
 
 
 def remember_cards(db, region_key, town, cards, now):

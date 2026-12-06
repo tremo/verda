@@ -64,10 +64,47 @@ def _dashboard_excluded(store, listing_id, mode):
     return bool(row) and json.loads(row['value']) is True and str(row['quote'] or '').startswith('Panoda düzeltildi')
 
 
+def _split_regional(docs, now, *, path=None):
+    """A decision on a listing of a search outside Datça (the olive channel) goes to that search's own store, never to Datça's facts: the
+    same three buttons, a different listing. -> (Datça's documents, counts). When the region store cannot be written (busy), its documents
+    are still kept away from Datça and tried again next round."""
+    from pathlib import Path
+    from verda.agency import regions
+    path = Path(path or Path('.local') / 'regions.sqlite')
+    if not path.exists():
+        return docs, {}
+    datca, applied, failed = [], 0, None
+    try:
+        db = regions.region_db(path)
+    except Exception as error:
+        return docs, {'region_decisions_error': type(error).__name__}
+    try:
+        for listing_id, doc in docs:
+            region_key = regions.region_of(db, listing_id)
+            if region_key is None:
+                datca.append((listing_id, doc))
+                continue
+            decision = doc.get('decision')
+            if decision not in ('', 'shortlist', 'maybe', 'excluded') or failed:
+                continue
+            try:
+                applied += regions.set_decision(db, region_key, listing_id, decision, str(doc.get('updatedAt') or ''), now)
+            except Exception as error:      # busy: the rest waits for the next round
+                failed = type(error).__name__
+        try:
+            db.commit()
+        except Exception as error:
+            failed, applied = type(error).__name__, 0
+    finally:
+        db.close()
+    return datca, {'region_decisions_applied': applied, **({'region_decisions_error': failed} if failed else {})}
+
+
 def import_feedback(store, firestore, *, now=None, mode='local'):
     """Applies the dashboard's corrections once each, and takes back one the dashboard has since deleted ("Sistemdeki gibi bırak")."""
     now = time.time() if now is None else now
     docs = firestore.list_docs(COLLECTION)
+    docs, regional = _split_regional(docs, now)
     with store.transaction() as con:
         con.execute('CREATE TABLE IF NOT EXISTS runtime_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL)')
         row = con.execute('SELECT value FROM runtime_settings WHERE key=?', (STATE_KEY,)).fetchone()
@@ -115,4 +152,4 @@ def import_feedback(store, firestore, *, now=None, mode='local'):
                         (state_key, json.dumps(state), now))
     from verda.agency.approvals import import_dashboard
     asked = import_dashboard(store, docs, mode=mode, now=now)            # "Sor / Beklet" on the dashboard's Soru onayı page
-    return {'feedback_documents': len(docs), 'user_facts_applied': applied, 'user_facts_withdrawn': withdrawn, 'ask_choices_applied': asked}
+    return {'feedback_documents': len(docs), **regional, 'user_facts_applied': applied, 'user_facts_withdrawn': withdrawn, 'ask_choices_applied': asked}

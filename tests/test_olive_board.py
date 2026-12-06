@@ -39,3 +39,35 @@ def test_the_publisher_reads_the_olive_store_without_writing_it(tmp_path):
     assert projection.olive_board(path=path)['count'] == 2
     assert path.stat().st_mtime_ns == before
     assert projection.olive_board(path=tmp_path / 'missing.sqlite')['rows'] == []
+
+
+def test_photos_keep_one_entry_per_picture_and_only_the_sites_photo_host():
+    base = 'https://i0.shbdn.com/photos/00/00/01/'
+    row = {'detail': {'photos': [base + 'x5_9000000001aaa.avif', base + 'x5_9000000001aaa.jpg', base + 'x5_9000000001bbb.jpg',
+                                 base + 'thmb_9000000001aaa.avif', 'https://elsewhere.example/x5_1.jpg']}}
+    assert olive.photos_of(row) == [{'thumb': base + 'thmb_9000000001aaa.avif', 'full': base + 'x5_9000000001aaa.jpg'},
+                                    {'thumb': base + 'x5_9000000001bbb.jpg', 'full': base + 'x5_9000000001bbb.jpg'}]
+
+
+def test_the_owners_decision_shows_on_the_board_and_ele_keeps_a_listing_out_of_the_report(tmp_path):
+    db = _db(tmp_path)
+    assert regions.set_decision(db, 'latmos', '9000000002', 'excluded', 't1', 5.0)
+    assert not regions.set_decision(db, 'latmos', '9000000002', 'excluded', 't1', 6.0)           # the same word twice changes nothing
+    regions.set_decision(db, 'latmos', '9000000001', 'shortlist', 't1', 5.0)
+    db.commit()
+    got = {r['id']: r['decision'] for r in olive.board('latmos', db=db)['rows']}
+    assert got == {'9000000002': 'excluded', '9000000001': 'shortlist'}          # the board keeps it, so "Elediklerin" can take it back
+    out, _ = olive.rank('latmos', db=db, crit=olive.criteria(), climate=lambda *a, **k: None)
+    assert '9000000002' not in [r['listing_id'] for r in out] and '9000000001' in [r['listing_id'] for r in out]      # rank scores again
+    assert regions.set_decision(db, 'latmos', '9000000002', '', 't2', 7.0) and regions.decisions(db, 'latmos') == {'9000000001': 'shortlist'}
+
+
+def test_dashboard_decisions_on_olive_listings_go_to_the_olive_store_never_to_datcas_facts(tmp_path):
+    from verda.publish import feedback
+    _db(tmp_path).close()
+    docs = [('9000000001', {'decision': 'excluded', 'updatedAt': '2026-12-06T10:00:00Z'}), ('1100000001', {'decision': 'excluded', 'updatedAt': 'x'})]
+    datca, counts = feedback._split_regional(docs, 1.0, path=tmp_path / 'regions.sqlite')
+    assert [i for i, _ in datca] == ['1100000001'] and counts == {'region_decisions_applied': 1}
+    assert regions.decisions(regions.region_db(tmp_path / 'regions.sqlite'), 'latmos') == {'9000000001': 'excluded'}
+    assert feedback._split_regional(docs, 2.0, path=tmp_path / 'regions.sqlite')[1] == {'region_decisions_applied': 0}
+    assert feedback._split_regional(docs, 2.0, path=tmp_path / 'none.sqlite') == (docs, {})

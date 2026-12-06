@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import random
 import re
+import sys
 import time
 from urllib.parse import parse_qs, urlencode, urlparse
 from uuid import uuid4
@@ -263,8 +264,14 @@ def connect_chrome(wait=90, attach=None, approve=None, sleep=time.sleep):
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     deadline = time.monotonic() + wait
+    seen = None
     while worker.is_alive() and time.monotonic() < deadline:
-        status, _ = approve()
+        status, detail = approve()
+        if status != seen:
+            # 6 Dec 2026: the owner kept clicking Allow by hand although Accessibility was granted; what the helper answered was never kept.
+            print(f'verda-jev: approve -> {status}' + (f' ({detail})' if detail else '') + time.strftime(' at %Y-%m-%d %H:%M:%S'),
+                  file=sys.stderr, flush=True)
+            seen = status
         if status == 'accessibility-required':
             return 'accessibility_required'
         if status == 'setup-required':

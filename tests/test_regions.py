@@ -97,11 +97,11 @@ def test_a_detail_is_read_only_for_a_listing_a_region_search_showed(tmp_path):
 def test_cards_are_remembered_with_their_price_history_and_new_or_changed_ones_are_read(tmp_path):
     db = regions.region_db(tmp_path / 'r.sqlite')
     assert regions.remember_cards(db, 'latmos', 'milas', [CARD], now=1.0) == [CARD['listing_id']]
-    db.execute("UPDATE listings SET detail_at=2 WHERE listing_id=?", (CARD['listing_id'],))
+    db.execute("UPDATE region_listings SET detail_at=2 WHERE listing_id=?", (CARD['listing_id'],))
     assert regions.remember_cards(db, 'latmos', 'milas', [CARD], now=3.0) == []                    # read, nothing changed
     cheaper = {**CARD, 'price_tl': 3_500_000.0}
     assert regions.remember_cards(db, 'latmos', 'milas', [cheaper], now=4.0) == [CARD['listing_id']]
-    assert [r['price_tl'] for r in db.execute('SELECT price_tl FROM prices ORDER BY at')] == [4_000_000.0, 3_500_000.0]
+    assert [r['price_tl'] for r in db.execute('SELECT price_tl FROM region_prices ORDER BY at')] == [4_000_000.0, 3_500_000.0]
 
 
 def test_a_scan_stops_at_the_first_job_that_does_not_complete(tmp_path, monkeypatch):
@@ -116,7 +116,7 @@ def test_a_completed_town_scan_marks_missing_listings_gone_and_restores_returnin
     db = regions.region_db(tmp_path / 'r.sqlite')
     second = {**CARD, 'listing_id': '9000000078', 'url': 'https://www.sahibinden.com/ilan/test-9000000078/detay'}
     regions.remember_cards(db, 'latmos', 'milas', [CARD, second], now=1.0)
-    db.execute('UPDATE listings SET detail_at=2.0')
+    db.execute('UPDATE region_listings SET detail_at=2.0')
     db.commit()
 
     fake = type('Store', (), {'submit': lambda self, **kwargs: None})()
@@ -125,15 +125,15 @@ def test_a_completed_town_scan_marks_missing_listings_gone_and_restores_returnin
     monkeypatch.setattr(regions, '_receipt', lambda store, tid, tool: None)
     stopped = regions.scan(fake, 'latmos', db=db, towns=['milas'], read_details=False, sleep=lambda s: None)
     assert stopped['gone'] == 0
-    assert db.execute("SELECT count(*) FROM listings WHERE gone=1").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM region_listings WHERE gone=1").fetchone()[0] == 0
 
     # Completed town scan with only CARD marks `second` as gone
     monkeypatch.setattr(regions, '_receipt', lambda store, tid, tool: page_receipt(cards=(CARD,)))
     done = regions.scan(fake, 'latmos', db=db, towns=['milas'], read_details=False, sleep=lambda s: None)
     assert done['gone'] == 1 and done['towns']['milas']['gone'] == 1
-    assert db.execute("SELECT gone FROM listings WHERE listing_id='9000000078'").fetchone()[0] == 1
-    assert db.execute("SELECT gone FROM listings WHERE listing_id='9000000077'").fetchone()[0] == 0
+    assert db.execute("SELECT gone FROM region_listings WHERE listing_id='9000000078'").fetchone()[0] == 1
+    assert db.execute("SELECT gone FROM region_listings WHERE listing_id='9000000077'").fetchone()[0] == 0
 
     # If `second` reappears later, remember_cards restores gone=0
     regions.remember_cards(db, 'latmos', 'milas', [second], now=5.0)
-    assert db.execute("SELECT gone FROM listings WHERE listing_id='9000000078'").fetchone()[0] == 0
+    assert db.execute("SELECT gone FROM region_listings WHERE listing_id='9000000078'").fetchone()[0] == 0

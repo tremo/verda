@@ -454,7 +454,7 @@ def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fet
     data = layer(Path(cache_dir) / f'regions.says-{region_key}-{box}.json', now, fetch, bbox=spec['bbox'])
     db = db or regions.region_db()
     checked, in_area = 0, []
-    for row in db.execute('SELECT listing_id, land FROM listings WHERE region=? AND land IS NOT NULL', (region_key,)).fetchall():
+    for row in db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND land IS NOT NULL', (region_key,)).fetchall():
         land = json.loads(row['land'])
         centre = land.get('centre')
         if not centre:
@@ -469,7 +469,7 @@ def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fet
         else:
             hits = status_at(centre[1], centre[0], data)
             land['says'] = {'checked_at': now, 'method': 'parcel_centre', 'areas': hits}
-        db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+        db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
         checked += 1
         if land['says']['areas']:
             in_area.append((row['listing_id'], [h['status'] for h in land['says']['areas']]))

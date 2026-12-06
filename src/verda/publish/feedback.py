@@ -70,7 +70,7 @@ def _split_regional(docs, now, *, path=None):
     are still kept away from Datça and tried again next round."""
     from pathlib import Path
     from verda.agency import regions
-    path = Path(path or Path('.local') / 'regions.sqlite')
+    path = Path(path or regions.AGENCY_DB)
     if not path.exists():
         return docs, {}
     datca, applied, failed = [], 0, None
@@ -87,14 +87,10 @@ def _split_regional(docs, now, *, path=None):
             decision = doc.get('decision')
             if decision not in ('', 'shortlist', 'maybe', 'excluded') or failed:
                 continue
-            try:
+            try:                            # autocommit: each decision is stored on its own
                 applied += regions.set_decision(db, region_key, listing_id, decision, str(doc.get('updatedAt') or ''), now)
             except Exception as error:      # busy: the rest waits for the next round
                 failed = type(error).__name__
-        try:
-            db.commit()
-        except Exception as error:
-            failed, applied = type(error).__name__, 0
     finally:
         db.close()
     return datca, {'region_decisions_applied': applied, **({'region_decisions_error': failed} if failed else {})}
@@ -104,7 +100,7 @@ def import_feedback(store, firestore, *, now=None, mode='local'):
     """Applies the dashboard's corrections once each, and takes back one the dashboard has since deleted ("Sistemdeki gibi bırak")."""
     now = time.time() if now is None else now
     docs = firestore.list_docs(COLLECTION)
-    docs, regional = _split_regional(docs, now)
+    docs, regional = _split_regional(docs, now, path=getattr(store, "path", None))
     with store.transaction() as con:
         con.execute('CREATE TABLE IF NOT EXISTS runtime_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL)')
         row = con.execute('SELECT value FROM runtime_settings WHERE key=?', (STATE_KEY,)).fetchone()

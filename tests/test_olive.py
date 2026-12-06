@@ -153,7 +153,7 @@ def test_milas_listings_carry_the_mining_law_question():
 def _store(tmp_path, rows):
     db = regions.region_db(tmp_path / 'regions.sqlite')
     for i, row in enumerate(rows):
-        db.execute('INSERT INTO listings(region, listing_id, town, card, detail, first_seen, detail_at, land, land_at) VALUES(?,?,?,?,?,?,?,?,?)',
+        db.execute('INSERT INTO region_listings(region, listing_id, town, card, detail, first_seen, detail_at, land, land_at) VALUES(?,?,?,?,?,?,?,?,?)',
                    ('latmos', row['listing_id'], row['town'], json.dumps(row['card']), json.dumps(row['detail']), i, 10.0,
                     json.dumps(row['land']) if row['land'] else None, 20.0 if row['land'] else None))
     db.commit()
@@ -167,7 +167,7 @@ def test_rank_sorts_best_first_and_keeps_the_score_in_the_region_store(tmp_path,
     db = _store(tmp_path, [poor, good])
     rows, stopped = olive.rank('latmos', db=db, climate=lambda *a, **k: CLIMATE_GOOD)
     assert stopped is None and [r['listing_id'] for r in rows] == ['1300000001', '1300000002']
-    kept = json.loads(db.execute("SELECT score FROM listings WHERE listing_id='1300000001'").fetchone()[0])
+    kept = json.loads(db.execute("SELECT score FROM region_listings WHERE listing_id='1300000001'").fetchone()[0])
     assert kept['total'] == rows[0]['score']['total'] and kept['climate'] == CLIMATE_GOOD
     line = olive.line(1, rows[0])
     assert 'TKGM https://parselsorgu' in line and 'Sahibinden https://www.sahibinden.com/ilan/x-1300000001/detay' in line
@@ -191,9 +191,9 @@ def test_enrich_reads_the_parcel_and_stops_at_a_block(tmp_path):
     result = olive.enrich('latmos', db=db, client_for=lambda p, d: Client(), terrain=lambda ring: {'elevation_m': 250, 'slope_pct': 8})
     assert result == {'enriched': 1, 'waiting': 1, 'stopped': 'tkgm_http_429'}
     assert asked[0] == {'neighborhood': 'Kisir Mh.', 'parcel_key': '101/2'}
-    land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='1300000001'").fetchone()[0])
+    land = json.loads(db.execute("SELECT land FROM region_listings WHERE listing_id='1300000001'").fetchone()[0])
     assert land['tkgm'] == 'found' and land['terrain']['elevation_m'] == 250 and land['centre'][0] > 37
-    assert db.execute("SELECT land FROM listings WHERE listing_id='1300000002'").fetchone()[0] is None
+    assert db.execute("SELECT land FROM region_listings WHERE listing_id='1300000002'").fetchone()[0] is None
 
 
 def test_rank_command_prints_notes_then_one_line_per_listing():
@@ -247,7 +247,7 @@ def test_read_texts_keeps_only_answers_whose_quote_is_in_the_text(tmp_path):
                                    road={'value': 'var', 'quote': 'asfalta sıfır'}, water={'value': 'kuyu', 'quote': 'kuyusu var'})
             return SimpleNamespace(output=out)
     assert olive.read_texts('latmos', db=db, provider=Provider()) == {'read': 1, 'failed': []}
-    said = json.loads(db.execute('SELECT land FROM listings').fetchone()[0])['said']
+    said = json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])['said']
     assert said['trees']['count'] == 600 and said['water']['value'] == 'kuyu'
     assert 'road' not in said                                          # "asfalta sıfır" is not in the text: dropped
     assert asked[0]['output_type'] is olive.SellerText
@@ -269,7 +269,7 @@ def test_road_check_keeps_the_verdict_and_stops_at_a_block(tmp_path):
         return {'verdict': 'all_edges_numbered_neighbors', 'requests': 9}
     assert olive.road('latmos', db=db, analyse=analyse) == {'checked': 1, 'stopped': 'tkgm_http_403'}
     assert seen[0]['neighborhood_id'] == 1 and seen[0]['parcel_key'] == '2/3'
-    land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='1300000001'").fetchone()[0])
+    land = json.loads(db.execute("SELECT land FROM region_listings WHERE listing_id='1300000001'").fetchone()[0])
     assert land['road']['verdict'] == 'all_edges_numbered_neighbors'
 
 
@@ -314,7 +314,7 @@ def test_road_check_fetches_a_missing_outline_first(tmp_path):
     result = olive.road('latmos', db=db, analyse=lambda subject: seen_key.append(subject['parcel_key']) or {'verdict': 'corridor_candidate'}, ring=ring)
     assert result['checked'] == 1 and asked[0].endswith('/parsel/42/101/2')
     assert seen_key == ['101/2']
-    land = json.loads(db.execute('SELECT land FROM listings').fetchone()[0])
+    land = json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])
     assert land['ring'][0] == [27.5, 37.5] and land['road']['verdict'] == 'corridor_candidate'
     wrong = {**feature, 'properties': {**feature['properties'], 'parselNo': '9'}}
     assert olive.parcel_ring({'parcel_url': row['land']['parcel_url']}, fetch=lambda url: wrong, sleep=lambda s: None) is None

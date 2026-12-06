@@ -23,6 +23,23 @@ BEGIN_TRIES = 4             # each try waits the connection's own timeout (10 s)
 TERMINAL = {'complete', 'cancelled', 'failed'}
 
 
+HOLD_WARN_S = 3.0
+
+
+def _note_hold(began):
+    """A write transaction held for seconds keeps every other service waiting; the place that held it is written to stderr."""
+    if began is None:
+        return
+    held = time.monotonic() - began
+    if held < HOLD_WARN_S:
+        return
+    import sys
+    import traceback
+    frames = [f for f in traceback.extract_stack()[:-3] if 'contextlib' not in f.filename]
+    where = ' < '.join(f'{Path(f.filename).name}:{f.lineno}' for f in frames[-3:][::-1])
+    print(f'verda-store: write lock held {held:.1f}s at {where}', file=sys.stderr, flush=True)
+
+
 class AgencyStore:
     def __init__(self, path: Path, config: AgencyConfig, *, supervisor_agent='manager'):
         self.path = path.resolve()
@@ -38,6 +55,7 @@ class AgencyStore:
     def transaction(self):
         con = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=10)
         con.row_factory = sqlite3.Row
+        began = None
         try:
             con.execute('PRAGMA foreign_keys=ON')
             for attempt in range(BEGIN_TRIES):
@@ -49,12 +67,30 @@ class AgencyStore:
                 except sqlite3.OperationalError as error:
                     if 'locked' not in str(error) or attempt == BEGIN_TRIES - 1:
                         raise
+            began = time.monotonic()
             yield con
             con.commit()
         except BaseException:
             con.rollback()
             raise
         finally:
+            con.close()
+            _note_hold(began)
+
+    @contextmanager
+    def read(self):
+        """A read that never takes the write lock. Every `transaction()` begins IMMEDIATE, so a long read there (the publisher's ranking reads
+        facts for every listing, one transaction each) kept the other services' writes waiting past their timeout: "database is locked"
+        ended the browser worker 334 times and the olive round once by 6 Dec 2026. In WAL a reader sees one snapshot and blocks no one;
+        `query_only` makes a write here fail at once instead of quietly taking the lock."""
+        con = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=10)
+        con.row_factory = sqlite3.Row
+        try:
+            con.execute('PRAGMA query_only=ON')
+            con.execute('BEGIN')                    # deferred: one snapshot for the block, no lock taken
+            yield con
+        finally:
+            con.rollback()
             con.close()
 
     def _write_ahead_log(self):

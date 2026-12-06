@@ -151,7 +151,7 @@ def _overlay(rows, listing, row, current):
 def peer_rows(store, mode, status):
     """Asking prices to compare against: the old archive overlaid by every listing this system has assessed (the same rows `ranking` uses)."""
     rows = {r['id']: r for r in _legacy_rows(store)}
-    with store.transaction() as con:
+    with store.read() as con:
         listings = [r[0] for r in con.execute('SELECT DISTINCT listing_ref FROM assessments WHERE mode=? ORDER BY listing_ref', (mode,))]
     for listing in listings:
         current = status(listing)
@@ -161,7 +161,7 @@ def peer_rows(store, mode, status):
 
 def _titles(store, mode):
     """The title of each listing's latest read, for the list; a listing never read has none."""
-    with store.transaction() as con:
+    with store.read() as con:
         rows = con.execute("""SELECT listing_ref, json_extract(payload, '$.title') AS title FROM observations
             WHERE tool='sahibinden.read_listing' AND mode=? AND listing_ref IS NOT NULL ORDER BY captured_at, id""", (mode,)).fetchall()
     return {r['listing_ref']: r['title'] for r in rows if isinstance(r['title'], str) and r['title'].strip()}
@@ -173,7 +173,7 @@ def ranking(store, args, *, mode, status=None):
     from verda.agency.research import fact_status
     status = status or (lambda listing: fact_status(store, listing, mode=mode))
     limit = int(args.get('limit', 20))
-    with store.transaction() as con:
+    with store.read() as con:
         listings = [r[0] for r in con.execute('SELECT DISTINCT listing_ref FROM assessments WHERE mode=? ORDER BY listing_ref', (mode,))]
     from verda.facts.flags import open_flags
     with store.transaction() as con:

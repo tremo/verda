@@ -155,7 +155,7 @@ def listing_terrain(store, args, *, mode, fetch=get_json, now=None):
     from verda.facts.service import main_lookup
     listing = args['listing_id']
     parcels = fact_status(store, listing, mode=mode).get('parcels')
-    with store.transaction() as con:
+    with store.read() as con:
         parcel = main_lookup(con, listing, mode, parcels)
     ring = ((parcel or {}).get('geometry') or {}).get('ring')
     base = {'listing_id': listing, 'dataset': DATASET, 'observed_at': time.time() if now is None else now, 'note': NOTE}
@@ -171,7 +171,7 @@ def listing_terrain(store, args, *, mode, fetch=get_json, now=None):
 def stored(store, mode='local'):
     """{listing id: the newest terrain measurement that has a slope}"""
     out = {}
-    with store.transaction() as con:
+    with store.read() as con:
         for row in con.execute("SELECT listing_ref, payload FROM observations WHERE tool='geo.terrain' AND mode=? AND listing_ref IS NOT NULL ORDER BY captured_at, id", (mode,)):
             try:
                 payload = json.loads(row['payload'])
@@ -188,7 +188,7 @@ SWEEP_LIMIT = 40                # parcels handed out per sweep: one request each
 
 def waiting(store, mode='local'):
     """Listings that have an official outline and no terrain measurement yet; the ones still in the running first."""
-    with store.transaction() as con:
+    with store.read() as con:
         outlined = [r[0] for r in con.execute("SELECT DISTINCT listing_ref FROM observations WHERE tool='tkgm.lookup' AND mode=? AND listing_ref IS NOT NULL "
                                               "AND json_extract(payload, '$.found') AND json_extract(payload, '$.geometry.ring') IS NOT NULL ORDER BY listing_ref", (mode,))]
         measured = {r[0] for r in con.execute("SELECT DISTINCT listing_ref FROM observations WHERE tool='geo.terrain' AND mode=? AND listing_ref IS NOT NULL", (mode,))}

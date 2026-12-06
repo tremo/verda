@@ -27,7 +27,7 @@ def steps(points):
 def price_history(store, mode='local'):
     """{listing id: [(at, price)]} from every search row and every listing read this system recorded."""
     seen = {}
-    with store.transaction() as con:
+    with store.read() as con:
         for row in con.execute("SELECT captured_at, payload FROM observations WHERE tool='sahibinden.search' AND mode=? ORDER BY captured_at, id", (mode,)):
             try:
                 listings = json.loads(row['payload']).get('listings') or []
@@ -109,7 +109,7 @@ def seller_of(payload):
 def sellers(store, mode='local'):
     """{listing id: seller_of(newest read)}"""
     out = {}
-    with store.transaction() as con:
+    with store.read() as con:
         for row in con.execute("SELECT listing_ref, payload FROM observations WHERE tool='sahibinden.read_listing' AND mode=? AND listing_ref IS NOT NULL ORDER BY captured_at, id", (mode,)):
             try:
                 found = seller_of(json.loads(row['payload']))
@@ -126,7 +126,7 @@ MARKS = ('shortlist', 'maybe', 'excluded')
 def user_marks(store):
     """The owner's own marks from the dashboard, the newest per listing: {listing id: 'shortlist' | 'maybe' | 'excluded'}. A mark taken back is gone."""
     try:
-        with store.transaction() as con:
+        with store.read() as con:
             row = con.execute("SELECT value FROM runtime_settings WHERE key='feedback:imported'").fetchone()
     except sqlite3.OperationalError:                       # a store the dashboard's feedback has never been read into
         return {}

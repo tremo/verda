@@ -30,7 +30,7 @@ def audit(store, *, mode='local', offset=0, limit=20, exclude_task_id=None):
                                                'missing': [], 'observed': {}, 'record_ids': []}
         finally:
             archive.close()
-    with store.transaction() as con:
+    with store.read() as con:
         # Scan structured source observations; calculations cannot overwrite source facts.
         for row in con.execute("SELECT * FROM observations WHERE mode=? AND tool IN ('sahibinden.search','sahibinden.read_listing','sahibinden.read_thread','tkgm.lookup','geo.route') ORDER BY captured_at,id", (mode,)):
             payload = json.loads(row['payload'])
@@ -76,7 +76,7 @@ def audit(store, *, mode='local', offset=0, limit=20, exclude_task_id=None):
 
 def listing(store, listing_id, *, mode='local', offset=0):
     rows = []
-    with store.transaction() as con:
+    with store.read() as con:
         for row in con.execute('SELECT * FROM observations WHERE mode=? ORDER BY captured_at,id', (mode,)):
             payload = json.loads(row['payload'])
             if row['listing_ref'] == listing_id:
@@ -188,7 +188,7 @@ def legacy_excluded_ids(store, mode='local'):
     finally:
         archive.close()
     if by_price:
-        with store.transaction() as con:
+        with store.read() as con:
             for listing in by_price:
                 latest = con.execute("SELECT json_extract(facts,'$.price_tl') FROM assessments WHERE listing_ref=? AND mode=? ORDER BY seq DESC LIMIT 1", (listing, mode)).fetchone()
                 price = latest[0] if latest else None
@@ -200,7 +200,7 @@ def legacy_excluded_ids(store, mode='local'):
 def fact_status(store, listing_id, *, mode='local'):
     """Verified facts, the rule engine's decision and the next real action for one listing."""
     lifecycle = legacy_lifecycle(store, listing_id) if mode == 'local' else None
-    with store.transaction() as con:
+    with store.read() as con:
         status = store.facts.status(con, listing_id, mode, legacy_lifecycle=lifecycle)
         if lifecycle == 'excluded' and legacy_exclusion_reason(store, listing_id) == LEGACY_REASONS['price_over_15m']:
             # A price exclusion is a fact about a day, not a verdict: once the listing's own price is back under the limit, it is a candidate again
@@ -276,7 +276,7 @@ def sender_block(store, listing_id, mode, status):
     from verda.agency import message
     now = time.time()
     current_mode = message.mode_of(store)
-    with store.transaction() as con:
+    with store.read() as con:
         attempts = message.rows(con, listing_id, mode)
     return {'mode': current_mode, 'preview': message.preview(store, listing_id, mode, now, current=status),
             'attempts': [{k: a[k] for k in ('id', 'state', 'fields', 'text', 'reason', 'thread_url', 'created_at', 'updated_at', 'sent_at')} | {'evidence': a['evidence']} for a in attempts]}

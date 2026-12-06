@@ -27,14 +27,14 @@ def contact_of(conversation, actions):
 
 
 def photo_ids(store, listing_id, mode='local'):
-    with store.transaction() as con:
+    with store.read() as con:
         return [r[0] for r in con.execute("SELECT id FROM evidence_assets WHERE listing_ref=? AND mode=? AND kind='photo' ORDER BY position, created_at LIMIT ?", (listing_id, mode, PHOTOS_SHOWN))] \
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='evidence_assets'").fetchone() else []
 
 
 def thread_of(store, listing_id, mode='local', limit=30, cap=1200):
     """The last conversation read, as the dashboard shows it: who wrote, when (as Sahibinden prints it) and what. For the owner's private view only."""
-    with store.transaction() as con:
+    with store.read() as con:
         row = con.execute("SELECT payload FROM observations WHERE tool='sahibinden.read_thread' AND mode=? AND listing_ref=? ORDER BY captured_at DESC, id DESC LIMIT 1", (mode, listing_id)).fetchone()
     messages = (json.loads(row['payload']).get('messages') or []) if row else []
     return [{'who': 'sen' if m.get('role') == 'user' else 'satıcı', 'text': str(m.get('text') or '')[:cap], 'at': m.get('sent_at_text')} for m in messages[-limit:]]
@@ -42,7 +42,7 @@ def thread_of(store, listing_id, mode='local', limit=30, cap=1200):
 
 def proposals_of(store, listing_id, mode='local', limit=6):
     """Proposals read from the seller's words that were not accepted (turned down by the rules, or waiting for a person), newest first. A field that now has an accepted claim with the same value is left out."""
-    with store.transaction() as con:
+    with store.read() as con:
         rows = [dict(r) for r in con.execute("SELECT id,field,value,status,reason,quote,source_ref,created_at FROM claims WHERE listing_ref=? AND mode=? AND source_kind='thread' "
                                              "AND status IN ('rejected','needs_review') ORDER BY created_at DESC", (listing_id, mode))]
         accepted = {(r['field'], r['value']) for r in con.execute("SELECT field,value FROM claims c WHERE listing_ref=? AND mode=? AND status='accepted' "
@@ -64,7 +64,7 @@ def facts_of(store, current, mode='local', quote_cap=200):
     ids = [v['claim_id'] for v in shown.values() if v.get('claim_id')]
     when = {}
     if ids:
-        with store.transaction() as con:
+        with store.read() as con:
             when = {r['id']: r['created_at'] for r in con.execute(f"SELECT id, created_at FROM claims WHERE id IN ({','.join('?' * len(ids))})", ids)}
     # `ref` says where exactly a fact came from; the dashboard reads the date of the sit layer's saved copy from it ("says:<layer>@2026-10-23").
     return {k: {'value': v.get('value'), 'grade': v.get('grade'), 'source': v.get('source_kind'), 'at': iso(when.get(v.get('claim_id'))),
@@ -76,7 +76,7 @@ def parcel_shape(store, listing_id, mode='local', parcels=None):
     of points travels as {items: [...]}). None when the listing's own parcel has no outline: a lookup of another parcel (an extra deed, or a number the user
     has since corrected) is never drawn in its place."""
     from verda.facts.service import main_lookups
-    with store.transaction() as con:
+    with store.read() as con:
         lookups = main_lookups(con, listing_id, mode, parcels)
     for lookup in lookups:                       # a newer lookup that found no outline does not hide the older outline of the same parcel
         geometry = lookup.get('geometry') or {}
@@ -116,7 +116,7 @@ def sale_parcels_view(store, listing_id, current, mode='local'):
     if len(parcels) < 2:
         return None
     looked = {}
-    with store.transaction() as con:
+    with store.read() as con:
         for r in con.execute("SELECT payload FROM observations WHERE tool='tkgm.lookup' AND mode=? AND listing_ref=? ORDER BY captured_at", (mode, listing_id)):
             p = json.loads(r['payload'])
             if p.get('found'):
@@ -177,7 +177,7 @@ def closed_documents(store, ranked_ids, now_iso, *, mode='local'):
     from verda.agency.queue import neighborhood_of
     legacy = {r['id']: r for r in base._legacy_rows(store)}
     titles, old_titles = base._titles(store, mode), legacy_titles(store)
-    with store.transaction() as con:
+    with store.read() as con:
         assessed = [r[0] for r in con.execute('SELECT DISTINCT listing_ref FROM assessments WHERE mode=? ORDER BY listing_ref', (mode,))]
         gone_at = {r['listing_ref']: r['at'] for r in con.execute("SELECT listing_ref, max(captured_at) AS at FROM observations WHERE tool='sahibinden.read_listing' AND mode=? "
                                                                   "AND payload LIKE '%\"unavailable\":true%' AND listing_ref IS NOT NULL GROUP BY 1", (mode,))}
@@ -232,7 +232,7 @@ def build(store, *, mode='local', now=None, limit=1000):
     by_state = {}
     for _, _, d in docs:
         by_state[d['state']] = by_state.get(d['state'], 0) + 1
-    with store.transaction() as con:
+    with store.read() as con:
         scanned = con.execute("SELECT max(captured_at) FROM observations WHERE tool='sahibinden.search' AND mode=?", (mode,)).fetchone()[0]
     status = {'generatedAt': now_iso, 'recordCount': len(docs), 'byState': by_state, 'total': ranked['total'], 'settled': ranked['settled'], 'schemaVersion': 1,
               'lastScanAt': iso(scanned)}           # the dashboard's header says when listings were last searched, not only when this was written

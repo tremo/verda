@@ -635,6 +635,8 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
         out.append(row)
     db.commit()
     out = [r for r in out if not r['score'].get('excluded')]          # 1st/2nd degree sit and the like: kept in the store, off the list
+    dropped = {i for i, d in regions.decisions(db, region_key).items() if d == 'excluded'}
+    out = [r for r in out if r['listing_id'] not in dropped]          # the owner's "Ele" on the dashboard: scored, never reported
     out.sort(key=lambda r: -r['score']['total'])
     return out, stopped
 
@@ -926,7 +928,8 @@ def board(region_key, *, db=None, limit=200):
     spec = regions.region(region_key)
     db = db or regions.region_db()
     rows = []
-    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at FROM listings WHERE region=? AND gone=0 AND score IS NOT NULL',
+    said = regions.decisions(db, region_key) if _has_table(db, 'decisions') else {}
+    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at, first_seen FROM listings WHERE region=? AND gone=0 AND score IS NOT NULL',
                           (region_key,)):
         row, s = _load(raw), json.loads(raw['score'])
         if s.get('excluded'):
@@ -951,6 +954,7 @@ def board(region_key, *, db=None, limit=200):
             'parts': [{k: p.get(k) for k in ('group', 'label', 'max', 'points', 'value', 'why')} for p in parts],
             'penalties': s.get('penalties') or [], 'flags': s.get('flags') or [], 'unknown': s.get('unknown') or [],
             'tkgm': land.get('parcel_url'), 'sahibinden': sahibinden_url(row), 'scored_at': raw['score_at'],
+            'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
         })
     rows.sort(key=lambda r: -r['score'])
     scan = db.execute('SELECT max(finished_at) FROM scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
@@ -965,3 +969,30 @@ def _parcel_from_url(url):
     """".../#ara/idari/149042/103/46" -> "103/46"."""
     match = re.search(r'/idari/\d+/(\d+)/(\d+)$', str(url or ''))
     return f'{match[1]}/{match[2]}' if match else None
+
+
+def _has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+PHOTO = re.compile(r'^https://i0\.shbdn\.com/photos/[\w/]+/(x5|thmb)_(\w+)\.(jpg|jpeg|png|webp|avif)$')
+
+
+def photos_of(row, limit=12):
+    """The listing's own photos as Sahibinden serves them: [{'thumb', 'full'}], one per picture, in the listing's order. Only the site's
+    photo host is passed on; a picture known only as a thumbnail is shown as both."""
+    seen, out = {}, []
+    for source in ((row.get('detail') or {}).get('photos'), (row.get('card') or {}).get('photos')):
+        for url in source or []:
+            m = PHOTO.match(str(url))
+            if not m:
+                continue
+            entry = seen.get(m[2])
+            if entry is None:
+                entry = seen[m[2]] = {'thumb': None, 'full': None}
+                out.append(entry)
+            kind = 'full' if m[1] == 'x5' else 'thumb'
+            if not entry[kind] or (url.endswith('.jpg') and not entry[kind].endswith('.jpg')):   # a jpg opens everywhere; avif not on every phone
+                entry[kind] = url
+    return [{'thumb': e['thumb'] or e['full'], 'full': e['full'] or e['thumb']} for e in out][:limit]
+

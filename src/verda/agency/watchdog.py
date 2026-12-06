@@ -50,7 +50,7 @@ def repeat_question(store, mode, now):
     """No message may ask what the conversation already covered when it went out (asked before, or raised by the seller unasked),
     and none may go out while a conversation seen before is missing from the latest read."""
     from verda.agency import message
-    with store.transaction() as con:
+    with store.read() as con:
         message.ensure(con)
         sends = [dict(r) for r in con.execute("""SELECT * FROM outbox WHERE mode=? AND state IN ('confirmed','delivery_unknown')
             AND COALESCE(sent_at, updated_at)>=? ORDER BY COALESCE(sent_at, updated_at)""", (mode, now - 7 * DAY))]
@@ -90,7 +90,7 @@ def send_policy(store, mode, now):
     from verda.agency import message
     from verda.agency.tuning import number
     gap = number(store, 'sender.gap_minutes') * 60
-    with store.transaction() as con:
+    with store.read() as con:
         message.ensure(con)
         sent = [dict(r) for r in con.execute("SELECT listing_ref, sent_at FROM outbox WHERE mode=? AND state='confirmed' AND sent_at>=? ORDER BY sent_at", (mode, now - 7 * DAY))]
     outside = [s['listing_ref'] for s in sent if not message.within_window(s['sent_at'])]
@@ -105,7 +105,7 @@ def send_policy(store, mode, now):
 
 def send_loop(store, mode, now):
     """One listing, many send attempts in a day: every stop before the click is an attempt too."""
-    with store.transaction() as con:
+    with store.read() as con:
         rows = con.execute("""SELECT json_extract(arguments,'$.listing_id') AS listing, count(*) AS n FROM tool_calls WHERE tool='sahibinden.send_message'
             AND started_at>? GROUP BY 1 HAVING n>=?""", (now - DAY, SEND_ATTEMPTS)).fetchall()
     return [_finding('send_loop', ACTION, f"#{r['listing']} için 24 saatte {r['n']} gönderim denemesi",
@@ -136,7 +136,7 @@ def replies_waiting(store, mode, now):
 def conversation_lost(store, mode, now):
     """A conversation once opened is never "not found" afterwards: the latest read of every such listing must have found it."""
     from verda.agency.inbox import lost_conversations
-    with store.transaction() as con:
+    with store.read() as con:
         states = _latest_states(con, mode)
     lost = [l for l in lost_conversations(store, mode) if states.get(l, ('', []))[0] not in ('excluded', 'outside_search')]
     return [_finding('conversation_lost', ACTION, f'{len(lost)} ilanın konuşması son okumada bulunamadı',
@@ -146,7 +146,7 @@ def conversation_lost(store, mode, now):
 def inbox_list_short(store, mode, now):
     """An inbox list marked complete is never far shorter than the longest complete one: conversations do not vanish by the hundred."""
     from verda.agency.inbox import FULL_LIST_SHARE
-    with store.transaction() as con:
+    with store.read() as con:
         lists = [(r['captured_at'], len(json.loads(r['payload'])['rows'])) for r in con.execute(
             "SELECT captured_at, payload FROM observations WHERE tool='sahibinden.list_inbox' AND mode=? AND json_extract(payload,'$.complete')=1", (mode,))]
     longest = max((n for _, n in lists), default=0)
@@ -159,7 +159,7 @@ def inbox_list_short(store, mode, now):
 def step_loop(store, mode, now):
     """One step for one listing or parcel, repeated over and over in a day."""
     marks = ','.join('?' * len(WATCHED_TOOLS))
-    with store.transaction() as con:
+    with store.read() as con:
         rows = con.execute(f"""SELECT tool, COALESCE(json_extract(arguments,'$.listing_id'), json_extract(arguments,'$.parcel_key'), json_extract(arguments,'$.row.title')) AS subject,
             count(*) AS n FROM tool_calls WHERE tool IN ({marks}) AND started_at>? GROUP BY 1, 2 HAVING n>=? AND subject IS NOT NULL""", (*WATCHED_TOOLS, now - DAY, STEP_REPEATS)).fetchall()
     return [_finding('step_loop', ACTION, f"{r['tool']} aynı konu için 24 saatte {r['n']} kez çalıştı", f"Konu: {str(r['subject'])[:60]}. Bir döngü olabilir.",
@@ -168,7 +168,7 @@ def step_loop(store, mode, now):
 
 def tool_failures(store, mode, now):
     """No tool fails more than a fifth of its calls in a day."""
-    with store.transaction() as con:
+    with store.read() as con:
         rows = con.execute("""SELECT tool, count(*) AS n, sum(state IN ('failed','uncertain')) AS bad FROM tool_calls WHERE started_at>? GROUP BY tool""", (now - DAY,)).fetchall()
         out = []
         for r in rows:
@@ -186,7 +186,7 @@ def exclusion_doubt(store, mode, now):
     from verda.facts.assemble import SCOPE_MISMATCH
     from verda.policy import Policy
     minimum = Policy().min_area_m2
-    with store.transaction() as con:
+    with store.read() as con:
         excluded = [l for l, (state, reasons) in _latest_states(con, mode).items() if state == 'excluded' and 'area_below_minimum' in reasons]
         doubt = []
         for listing in excluded:
@@ -203,7 +203,7 @@ def exclusion_doubt(store, mode, now):
 def scan_coverage(store, mode, now):
     """The market is read: a search page at least every day and a full scan to the last page every week."""
     out = []
-    with store.transaction() as con:
+    with store.read() as con:
         last = con.execute("SELECT max(captured_at) FROM observations WHERE tool='sahibinden.search' AND mode=?", (mode,)).fetchone()[0]
         full = con.execute("SELECT id, created_at FROM inbox WHERE mode=? AND json_extract(inputs,'$.routine')='full_scan' ORDER BY created_at DESC LIMIT 1", (mode,)).fetchone()
         pages = [json.loads(r['payload']) for r in con.execute("SELECT payload FROM observations WHERE task_id=? AND tool='sahibinden.search' ORDER BY captured_at", (full['id'],))] if full else []
@@ -223,7 +223,7 @@ def stale_listings(store, mode, now):
     """Every active listing is seen in a search or read again within a week: otherwise it may be sold, removed or repriced unseen."""
     from verda.agency.research import legacy_excluded_ids
     shut = legacy_excluded_ids(store, mode)                 # eliminated by the old system: nobody reads those again, so they are not "unseen"
-    with store.transaction() as con:
+    with store.read() as con:
         active = {l for l, (state, _) in _latest_states(con, mode).items() if state in ACTIVE} - shut
         removed = {r[0] for r in con.execute("SELECT DISTINCT listing_ref FROM observations WHERE mode=? AND tool='sahibinden.read_listing' AND payload LIKE '%\"unavailable\":true%'", (mode,))}
         seen = {r['listing_ref']: r['at'] for r in con.execute("SELECT listing_ref, max(captured_at) AS at FROM observations WHERE mode=? AND tool='sahibinden.read_listing' GROUP BY 1", (mode,))}
@@ -241,7 +241,7 @@ def stuck_work(store, mode, now):
     from verda.agency import inbox
     from verda.agency.tuning import number
     limit = number(store, 'queue.stuck_after')
-    with store.transaction() as con:
+    with store.read() as con:
         steps = [dict(r) for r in con.execute(
             "SELECT tool, json_extract(arguments,'$.listing_id') AS listing, count(*) AS n FROM tool_calls WHERE state IN ('failed','uncertain') AND finished_at>? "
             "AND json_extract(arguments,'$.listing_id') IS NOT NULL GROUP BY 1,2 HAVING n>=?", (now - DAY, limit))]
@@ -277,7 +277,7 @@ def publisher_silent(store, mode, now):
 
 def worker_silent(store, mode, now):
     """Work that is due gets picked up: no queued task waits half an hour while the agent worker makes no move."""
-    with store.transaction() as con:
+    with store.read() as con:
         due = con.execute("SELECT count(*) FROM inbox WHERE mode=? AND state='queued' AND available_at<?", (mode, now - WORKER_SILENCE)).fetchone()[0]
         last = con.execute('SELECT max(at) FROM agency_events').fetchone()[0] or 0
     if due and now - last > WORKER_SILENCE:

@@ -297,12 +297,12 @@ def test_a_region_is_checked_on_the_parcel_centre_and_kept_in_its_own_store(tmp_
     from verda.agency import regions
     db = regions.region_db(tmp_path / 'regions.sqlite')
     for lid, centre in (('111', [36.75, 27.55]), ('222', [37.5, 28.0])):
-        db.execute('INSERT INTO listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid, json.dumps({'centre': centre})))
+        db.execute('INSERT INTO region_listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid, json.dumps({'centre': centre})))
     db.commit()
     layer = layer_of(area('1.Derece Doğal Sit Alanı'))
     got = says.region_check('latmos', db=db, cache_dir=tmp_path, now=10.0, fetch=lambda url: json.dumps(layer).encode())
     assert got['checked'] == 2 and got['in_area'] == [('111', ['1.Derece Doğal Sit Alanı'])]
-    land = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='222'").fetchone()['land'])
+    land = json.loads(db.execute("SELECT land FROM region_listings WHERE listing_id='222'").fetchone()['land'])
     assert land['says'] == {'checked_at': 10.0, 'method': 'parcel_centre', 'areas': []}
 
 
@@ -378,9 +378,9 @@ def test_a_region_parcel_with_an_outline_is_checked_whole_and_a_sliver_is_only_a
     sliver = [[x1 - w * 0.03, y0], [x1 + w, y0], [x1 + w, y1], [x1 - w * 0.03, y1], [x1 - w * 0.03, y0]]   # ~3 % inside
     inside = [[x1 - w * 0.6, y0], [x1 + w * 0.4, y0], [x1 + w * 0.4, y1], [x1 - w * 0.6, y1], [x1 - w * 0.6, y0]]  # ~60 % inside
     for lid, ring in (('111', sliver), ('222', inside)):
-        db.execute('INSERT INTO listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid, json.dumps({'centre': [y0, x1 + w], 'ring': ring})))
+        db.execute('INSERT INTO region_listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid, json.dumps({'centre': [y0, x1 + w], 'ring': ring})))
     db.commit()
     got = says.region_check('latmos', db=db, cache_dir=tmp_path, now=10.0, fetch=lambda url: json.dumps(layer).encode())
     assert got['in_area'] == [('222', ['1.Derece Doğal Sit Alanı'])]
-    edge = json.loads(db.execute("SELECT land FROM listings WHERE listing_id='111'").fetchone()['land'])['says']
+    edge = json.loads(db.execute("SELECT land FROM region_listings WHERE listing_id='111'").fetchone()['land'])['says']
     assert edge['method'] == 'parcel_outline' and edge['areas'] == [] and edge['boundary'][0]['status'] == '1.Derece Doğal Sit Alanı'

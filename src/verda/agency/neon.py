@@ -21,12 +21,14 @@ SERVER = Path('/Applications/Antigravity.app/Contents/Resources/bin/language_ser
 RPC = 'http://{address}/exa.language_server_pb.LanguageServerService/{method}'
 CONTEXT_MAX = 12000
 DATABASES = {
-    'regions.sqlite': 'Datça dışındaki aramalar, Muğla-Aydın zeytinlikleri (region=latmos; Milas, Menteşe, Seydikemer, Köyceğiz, Kavaklıdere ve Aydın: Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu). listings: card (ilan kartı JSON: price_tl, area_m2, url), '
-                      'detail (ilan sayfası JSON: açıklama, mahalle, ada/parsel), land (TKGM JSON: tkgm, parcel_url, parcel_key, official_area_m2, '
-                      'property_type = tapudaki nitelik ve ağaç sayısı, terrain, says = sit, said = satıcının metninden ağaç/çeşit/yol/su alıntıyla, '
-                      'road = kadastro yol taraması), score (puan JSON: total, parts, flags, unknown, info), gone=1 yayından kalkmış.',
     'agency.sqlite': 'Datça ajansı: ilanlar ve kayıtları. claims/assessments/listing_flags ilan olguları ve kararları, observations okunan sayfaların '
-                     'ham kayıtları (payload JSON), inbox/agency_events işler ve olaylar, outbox satıcı mesajları, source_incidents kaynak durmaları.',
+                     'ham kayıtları (payload JSON), inbox/agency_events işler ve olaylar, outbox satıcı mesajları, source_incidents kaynak durmaları. '
+                     'Datça dışındaki aramalar da burada, region_* tablolarında: Muğla-Aydın zeytinlikleri (region=latmos; Milas, Menteşe, Seydikemer, '
+                     'Köyceğiz, Kavaklıdere ve Aydın: Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu). region_listings: card (ilan kartı JSON: '
+                     'price_tl, area_m2, url), detail (ilan sayfası JSON: açıklama, mahalle, ada/parsel, photos), land (TKGM JSON: tkgm, parcel_url, parcel_key, '
+                     'official_area_m2, property_type = tapudaki nitelik ve ağaç sayısı, terrain, says = sit, said = satıcının metninden ağaç/çeşit/yol/su '
+                     'alıntıyla, road = kadastro yol taraması), score (puan JSON: total, parts, flags, unknown, info), gone=1 yayından kalkmış. '
+                     'region_decisions: sahibinin panodaki kararı (shortlist/maybe/excluded); excluded raporda yer almaz. region_prices fiyat geçmişi, region_scans turlar.',
     'verda.sqlite': 'Eski (donmuş) Datça arşivi: legacy_rows, dashboard_snapshots, cases.',
 }
 REPO = Path('/Users/m/Dev/Verda/v2')

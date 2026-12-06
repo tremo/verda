@@ -5,7 +5,8 @@ The Datça pipeline reads `sahibinden.search` / `sahibinden.read_listing` observ
 listing: no Datça rank, comparable, signal, brief, research task or seller message ever sees them. The browser, its single tab, its pace and its
 stop rules are shared: a security check stops both, as it should for one account.
 
-Read-only. What is derived from the reads (official area, elevation, slope) is kept in a store of its own (`.local/regions.sqlite`).
+Read-only. What is derived from the reads (official area, elevation, slope) is kept in the region tables (`region_*`) of the agency store;
+until 6 Dec 2026 they lived in a file of their own (`.local/regions.sqlite`).
 """
 import json
 import re
@@ -99,44 +100,81 @@ def known_url(store, listing_id):
 
 # ---- the region's own store ------------------------------------------------------------------------------------------------------------
 
+AGENCY_DB = Path('.local/agency.sqlite')
+OLD_DB = 'regions.sqlite'            # the olive channel's own file until 6 Dec 2026; moved into the agency store, kept as `.moved` beside it
+TABLES = ('region_listings', 'region_prices', 'region_scans', 'region_decisions')
+
+
 def region_db(path=None):
-    path = Path(path or '.local/regions.sqlite')
-    con = sqlite3.connect(path, timeout=30)
+    """The region tables, in the agency store since 6 Dec 2026 (owner: one database, the same decisions and the same dashboard card for every
+    search). Autocommit: each statement takes the write lock only for itself, so a region round that reads a source between two writes never
+    keeps the Datça services waiting."""
+    path = Path(path or AGENCY_DB)
+    con = sqlite3.connect(path, timeout=30, isolation_level=None)
     con.row_factory = sqlite3.Row
-    con.execute('''CREATE TABLE IF NOT EXISTS listings(region TEXT NOT NULL, listing_id TEXT NOT NULL, town TEXT, card TEXT, detail TEXT,
+    con.execute('''CREATE TABLE IF NOT EXISTS region_listings(region TEXT NOT NULL, listing_id TEXT NOT NULL, town TEXT, card TEXT, detail TEXT,
                    first_seen REAL, last_seen REAL, detail_at REAL, gone INTEGER NOT NULL DEFAULT 0, land TEXT, land_at REAL,
                    PRIMARY KEY(region, listing_id))''')
-    con.execute('''CREATE TABLE IF NOT EXISTS prices(region TEXT NOT NULL, listing_id TEXT NOT NULL, at REAL NOT NULL, price_tl REAL NOT NULL,
+    con.execute('''CREATE TABLE IF NOT EXISTS region_prices(region TEXT NOT NULL, listing_id TEXT NOT NULL, at REAL NOT NULL, price_tl REAL NOT NULL,
                    PRIMARY KEY(region, listing_id, at))''')
-    columns = {row[1] for row in con.execute('PRAGMA table_info(listings)')}
+    columns = {row[1] for row in con.execute('PRAGMA table_info(region_listings)')}
     for column, kind in (('score', 'TEXT'), ('score_at', 'REAL')):
         if column not in columns:
-            con.execute(f'ALTER TABLE listings ADD COLUMN {column} {kind}')
-    con.execute('''CREATE TABLE IF NOT EXISTS scans(id TEXT PRIMARY KEY, region TEXT NOT NULL, started_at REAL, finished_at REAL, summary TEXT)''')
+            con.execute(f'ALTER TABLE region_listings ADD COLUMN {column} {kind}')
+    con.execute('''CREATE TABLE IF NOT EXISTS region_scans(id TEXT PRIMARY KEY, region TEXT NOT NULL, started_at REAL, finished_at REAL, summary TEXT)''')
     # The owner's word on a listing from the dashboard (★ Kısa liste / ☆ Belki / Ele), the same three as on a Datça listing. 'excluded' takes the
     # listing off the report and the board's default view; the score is still kept.
-    con.execute('''CREATE TABLE IF NOT EXISTS decisions(region TEXT NOT NULL, listing_id TEXT NOT NULL, decision TEXT NOT NULL, at TEXT,
+    con.execute('''CREATE TABLE IF NOT EXISTS region_decisions(region TEXT NOT NULL, listing_id TEXT NOT NULL, decision TEXT NOT NULL, at TEXT,
                    recorded_at REAL NOT NULL, PRIMARY KEY(region, listing_id))''')
+    _move_old_store(con, path)
     return con
+
+
+def _move_old_store(con, path):
+    """Once: the rows of the old `regions.sqlite` beside the agency store are copied in, in one transaction, and the old file is renamed
+    `.moved` (kept, never deleted). Nothing happens when there is no old file or the tables already hold rows."""
+    old = Path(path).parent / OLD_DB
+    if old.resolve() == Path(path).resolve() or not old.exists():
+        return
+    con.execute('ATTACH DATABASE ? AS old', (str(old),))           # not allowed inside a transaction
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            if con.execute('SELECT 1 FROM main.region_listings LIMIT 1').fetchone() is None:
+                for table, source in zip(TABLES, ('listings', 'prices', 'scans', 'decisions')):
+                    if con.execute('SELECT 1 FROM old.sqlite_master WHERE name=?', (source,)).fetchone() is None:
+                        continue
+                    names = ','.join(r[1] for r in con.execute(f'PRAGMA old.table_info({source})'))
+                    con.execute(f'INSERT OR IGNORE INTO main.{table}({names}) SELECT {names} FROM old.{source}')
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
+    finally:
+        con.execute('DETACH DATABASE old')
+    for suffix in ('', '-wal', '-shm'):
+        part = old.with_name(OLD_DB + suffix)
+        if part.exists():
+            part.rename(old.with_name(OLD_DB + '.moved' + suffix))
 
 
 def region_of(db, listing_id):
     """The region a listing id belongs to in the region store, else None (a Datça listing, or one never seen)."""
-    row = db.execute('SELECT region FROM listings WHERE listing_id=? LIMIT 1', (str(listing_id),)).fetchone()
+    row = db.execute('SELECT region FROM region_listings WHERE listing_id=? LIMIT 1', (str(listing_id),)).fetchone()
     return row['region'] if row else None
 
 
 def set_decision(db, region_key, listing_id, decision, at, now):
     """'' takes the decision back. -> True when something changed."""
-    old = db.execute('SELECT decision, at FROM decisions WHERE region=? AND listing_id=?', (region_key, str(listing_id))).fetchone()
+    old = db.execute('SELECT decision, at FROM region_decisions WHERE region=? AND listing_id=?', (region_key, str(listing_id))).fetchone()
     if not decision:
         if old is None:
             return False
-        db.execute('DELETE FROM decisions WHERE region=? AND listing_id=?', (region_key, str(listing_id)))
+        db.execute('DELETE FROM region_decisions WHERE region=? AND listing_id=?', (region_key, str(listing_id)))
         return True
     if old is not None and old['decision'] == decision and old['at'] == at:
         return False
-    db.execute('INSERT INTO decisions(region, listing_id, decision, at, recorded_at) VALUES(?,?,?,?,?) '
+    db.execute('INSERT INTO region_decisions(region, listing_id, decision, at, recorded_at) VALUES(?,?,?,?,?) '
                'ON CONFLICT(region, listing_id) DO UPDATE SET decision=excluded.decision, at=excluded.at, recorded_at=excluded.recorded_at',
                (region_key, str(listing_id), decision, at, now))
     return True
@@ -144,25 +182,25 @@ def set_decision(db, region_key, listing_id, decision, at, now):
 
 def decisions(db, region_key):
     """{listing_id: decision} for one region."""
-    return {r['listing_id']: r['decision'] for r in db.execute('SELECT listing_id, decision FROM decisions WHERE region=?', (region_key,))}
+    return {r['listing_id']: r['decision'] for r in db.execute('SELECT listing_id, decision FROM region_decisions WHERE region=?', (region_key,))}
 
 
 def remember_cards(db, region_key, town, cards, now):
     """-> ids whose detail should be read: new cards, and cards whose price or area changed since the last read."""
     wanted = []
     for card in cards:
-        old = db.execute('SELECT card, detail_at FROM listings WHERE region=? AND listing_id=?', (region_key, card['listing_id'])).fetchone()
+        old = db.execute('SELECT card, detail_at FROM region_listings WHERE region=? AND listing_id=?', (region_key, card['listing_id'])).fetchone()
         before = json.loads(old['card']) if old and old['card'] else None
         if old is None:
-            db.execute('INSERT INTO listings(region, listing_id, town, card, first_seen, last_seen) VALUES(?,?,?,?,?,?)',
+            db.execute('INSERT INTO region_listings(region, listing_id, town, card, first_seen, last_seen) VALUES(?,?,?,?,?,?)',
                        (region_key, card['listing_id'], town, json.dumps(card, ensure_ascii=False), now, now))
         else:
-            db.execute('UPDATE listings SET card=?, last_seen=?, town=?, gone=0 WHERE region=? AND listing_id=?',
+            db.execute('UPDATE region_listings SET card=?, last_seen=?, town=?, gone=0 WHERE region=? AND listing_id=?',
                        (json.dumps(card, ensure_ascii=False), now, town, region_key, card['listing_id']))
         if card.get('price_tl'):
-            last = db.execute('SELECT price_tl FROM prices WHERE region=? AND listing_id=? ORDER BY at DESC LIMIT 1', (region_key, card['listing_id'])).fetchone()
+            last = db.execute('SELECT price_tl FROM region_prices WHERE region=? AND listing_id=? ORDER BY at DESC LIMIT 1', (region_key, card['listing_id'])).fetchone()
             if not last or last['price_tl'] != card['price_tl']:
-                db.execute('INSERT OR IGNORE INTO prices VALUES(?,?,?,?)', (region_key, card['listing_id'], now, card['price_tl']))
+                db.execute('INSERT OR IGNORE INTO region_prices VALUES(?,?,?,?)', (region_key, card['listing_id'], now, card['price_tl']))
         changed = before is not None and (before.get('price_tl'), before.get('area_m2')) != (card.get('price_tl'), card.get('area_m2'))
         if old is None or not old['detail_at'] or changed:
             wanted.append(card['listing_id'])
@@ -173,10 +211,10 @@ def remember_cards(db, region_key, town, cards, now):
 def mark_gone(db, region_key, town, seen_ids):
     """Mark active listings of a completely scanned town that were no longer in its results as gone. -> count marked."""
     seen = set(seen_ids)
-    active = [r['listing_id'] for r in db.execute('SELECT listing_id FROM listings WHERE region=? AND town=? AND gone=0', (region_key, town))]
+    active = [r['listing_id'] for r in db.execute('SELECT listing_id FROM region_listings WHERE region=? AND town=? AND gone=0', (region_key, town))]
     missing = [lid for lid in active if lid not in seen]
     for lid in missing:
-        db.execute('UPDATE listings SET gone=1 WHERE region=? AND listing_id=?', (region_key, lid))
+        db.execute('UPDATE region_listings SET gone=1 WHERE region=? AND listing_id=?', (region_key, lid))
     if missing:
         db.commit()
     return len(missing)
@@ -214,7 +252,7 @@ def scan(store, region_key, *, step=lambda: None, sleep=time.sleep, db=None, sca
     db = db or region_db()
     scan_id = scan_id or time.strftime('%Y%m%dT%H%M%S')
     started = now()
-    db.execute('INSERT OR REPLACE INTO scans(id, region, started_at) VALUES(?,?,?)', (scan_id, region_key, started))
+    db.execute('INSERT OR REPLACE INTO region_scans(id, region, started_at) VALUES(?,?,?)', (scan_id, region_key, started))
     db.commit()
     summary = {'region': region_key, 'scan_id': scan_id, 'towns': {}, 'details_read': 0, 'gone': 0, 'stopped': None}
     wanted = []
@@ -253,14 +291,14 @@ def scan(store, region_key, *, step=lambda: None, sleep=time.sleep, db=None, sca
                 summary['stopped'] = f'detail {listing_id}: ' + ((state or {}).get('reason') or (state or {}).get('state') or 'no_result')
                 break
             if receipt.get('unavailable'):
-                db.execute('UPDATE listings SET gone=1, detail_at=? WHERE region=? AND listing_id=?', (now(), region_key, listing_id))
+                db.execute('UPDATE region_listings SET gone=1, detail_at=? WHERE region=? AND listing_id=?', (now(), region_key, listing_id))
                 summary['gone'] += 1
             else:
-                db.execute('UPDATE listings SET detail=?, detail_at=?, gone=0 WHERE region=? AND listing_id=?',
+                db.execute('UPDATE region_listings SET detail=?, detail_at=?, gone=0 WHERE region=? AND listing_id=?',
                            (json.dumps(receipt, ensure_ascii=False), now(), region_key, listing_id))
                 summary['details_read'] += 1
             db.commit()
     summary['details_wanted'] = len(wanted)
-    db.execute('UPDATE scans SET finished_at=?, summary=? WHERE id=?', (now(), json.dumps(summary, ensure_ascii=False), scan_id))
+    db.execute('UPDATE region_scans SET finished_at=?, summary=? WHERE id=?', (now(), json.dumps(summary, ensure_ascii=False), scan_id))
     db.commit()
     return summary

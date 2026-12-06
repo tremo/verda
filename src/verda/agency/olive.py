@@ -1,6 +1,6 @@
 """The olive-grove research channel: what Verda knows about a region's listings, and a score for each, kept apart from Datça.
 
-Everything here reads and writes the region store (`.local/regions.sqlite`, agency/regions.py) only. Nothing reaches the Datça agency store,
+Everything here reads and writes the region tables (`region_*` in the agency store, agency/regions.py) only. Nothing reaches the Datça tables,
 its ranking, its decisions or its messages.
 
 Three steps, each read-only toward the outside:
@@ -102,7 +102,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
         if town not in clients:
             clients[town] = (client_for or (lambda p, d: TkgmClient(cache_path=Path('.local') / f'regions.tkgm-{d}.json', province=p, district=d)))(province, district)
         return clients[town]
-    rows = db.execute('''SELECT listing_id, town, card, detail FROM listings WHERE region=? AND gone=0 AND detail IS NOT NULL
+    rows = db.execute('''SELECT listing_id, town, card, detail FROM region_listings WHERE region=? AND gone=0 AND detail IS NOT NULL
                          AND (land IS NULL OR land_at < detail_at OR json_extract(land, '$.tkgm') LIKE 'error:ValueError:no single exact%')
                          ORDER BY first_seen''', (region_key,)).fetchall()
     done, stopped = 0, None
@@ -128,7 +128,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
             break
         except ValueError as error:
             land['tkgm'] = f'error:ValueError:{str(error)[:90]}'
-        db.execute('UPDATE listings SET land=?, land_at=? WHERE region=? AND listing_id=?',
+        db.execute('UPDATE region_listings SET land=?, land_at=? WHERE region=? AND listing_id=?',
                    (json.dumps(land, ensure_ascii=False), land['checked_at'], region_key, row['listing_id']))
         db.commit()
         done += 1
@@ -354,7 +354,7 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     from verda.agency import corridor, regions
     db = db or regions.region_db()
     analyse = analyse or (lambda subject: corridor.analyse(subject, delay=ROAD_DELAY))
-    rows = db.execute('SELECT listing_id, land FROM listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
+    rows = db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
     if order:                                     # best-ranked first, so a daily cap spends its requests where they matter
         place = {listing_id: i for i, listing_id in enumerate(order)}
         rows = sorted(rows, key=lambda r: place.get(r['listing_id'], len(place)))
@@ -381,7 +381,7 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
             break
         land['road'] = {'checked_at': now(), 'verdict': found['verdict'], 'requests': found.get('requests'),
                         **({'corridor': found['corridor']} if found.get('corridor') else {})}
-        db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+        db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
         db.commit()
         done += 1
     return {'checked': done, 'stopped': stopped}
@@ -430,7 +430,7 @@ def read_texts(region_key, *, db=None, provider=None, now=time.time, limit=None)
     from verda.providers import CodexProvider, ProviderError
     db = db or regions.region_db()
     provider = provider or CodexProvider()
-    rows = db.execute('SELECT listing_id, detail, land FROM listings WHERE region=? AND gone=0 AND detail IS NOT NULL AND land IS NOT NULL ORDER BY first_seen',
+    rows = db.execute('SELECT listing_id, detail, land FROM region_listings WHERE region=? AND gone=0 AND detail IS NOT NULL AND land IS NOT NULL ORDER BY first_seen',
                       (region_key,)).fetchall()
     done, failed, tried, in_a_row = 0, [], 0, 0
     for row in rows:
@@ -454,7 +454,7 @@ def read_texts(region_key, *, db=None, provider=None, now=time.time, limit=None)
             if _quoted(answer[key], text):
                 said[key] = answer[key]
         land['said'] = said
-        db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+        db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
         db.commit()
         done += 1
     return {'read': done, 'failed': failed}
@@ -615,7 +615,7 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
     spec = regions.region(region_key)
     db = db or regions.region_db()
     crit = crit or criteria()
-    rows = [_load(r) for r in db.execute('SELECT listing_id, town, card, detail, land FROM listings WHERE region=? AND gone=0', (region_key,))]
+    rows = [_load(r) for r in db.execute('SELECT listing_id, town, card, detail, land FROM region_listings WHERE region=? AND gone=0', (region_key,))]
     per_m2 = [r['card']['price_tl'] / a for r in rows if r['card'] and r['card'].get('price_tl')
               for a in [sale_area(r['card'], r['land'] or {})[0]] if a]
     median_m2 = median(per_m2) if per_m2 else None
@@ -630,7 +630,7 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
                 stopped = str(blocked)
         row['climate'] = clim
         row['score'] = score(row, spec, crit, clim, median_m2)
-        db.execute('UPDATE listings SET score=?, score_at=? WHERE region=? AND listing_id=?',
+        db.execute('UPDATE region_listings SET score=?, score_at=? WHERE region=? AND listing_id=?',
                    (json.dumps({**row['score'], 'climate': clim}, ensure_ascii=False), now(), region_key, row['listing_id']))
         out.append(row)
     db.commit()
@@ -856,7 +856,7 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
     from verda.agency import regions
     db = db or regions.region_db()
     fetched, stopped = 0, None
-    for row in db.execute("SELECT listing_id, land FROM listings WHERE region=? AND gone=0 AND land IS NOT NULL", (region_key,)).fetchall():
+    for row in db.execute("SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL", (region_key,)).fetchall():
         land = json.loads(row['land'])
         if land.get('ring') or land.get('tkgm') != 'found' or fetched >= limit:
             continue
@@ -867,7 +867,7 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
             break
         if got:
             land['ring'] = got
-            db.execute('UPDATE listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+            db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
             db.commit()
             fetched += 1
     return {'fetched': fetched, 'stopped': stopped}
@@ -927,9 +927,11 @@ def board(region_key, *, db=None, limit=200):
     from verda.agency import regions
     spec = regions.region(region_key)
     db = db or regions.region_db()
+    if not _has_table(db, 'region_listings'):
+        return {'region': region_key, 'label': spec['label'], 'count': 0, 'rows': [], 'lastScanAt': None}
     rows = []
-    said = regions.decisions(db, region_key) if _has_table(db, 'decisions') else {}
-    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at, first_seen FROM listings WHERE region=? AND gone=0 AND score IS NOT NULL',
+    said = regions.decisions(db, region_key) if _has_table(db, 'region_decisions') else {}
+    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at, first_seen FROM region_listings WHERE region=? AND gone=0 AND score IS NOT NULL',
                           (region_key,)):
         row, s = _load(raw), json.loads(raw['score'])
         if s.get('excluded'):
@@ -957,12 +959,12 @@ def board(region_key, *, db=None, limit=200):
             'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
         })
     rows.sort(key=lambda r: -r['score'])
-    scan = db.execute('SELECT max(finished_at) FROM scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
+    scan = db.execute('SELECT max(finished_at) FROM region_scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
     return {'region': region_key, 'label': spec['label'], 'count': len(rows), 'rows': rows[:limit], 'lastScanAt': scan}
 
 
 def _has_finished(db):
-    return any(c[1] == 'finished_at' for c in db.execute('PRAGMA table_info(scans)'))
+    return any(c[1] == 'finished_at' for c in db.execute('PRAGMA table_info(region_scans)'))
 
 
 def _parcel_from_url(url):

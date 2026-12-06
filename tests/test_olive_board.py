@@ -5,8 +5,8 @@ from verda.agency import olive, regions
 from verda.publish import projection
 
 
-def _db(tmp_path):
-    db = regions.region_db(tmp_path / 'regions.sqlite')
+def _db(tmp_path, path=None):
+    db = regions.region_db(path or tmp_path / 'regions.sqlite')
     score = lambda total, **extra: json.dumps({'total': total, 'known_max': 80, 'flags': [{'tone': 'bad', 'text': 'x: -20'}], 'penalties': [],
                                                'unknown': ['su'], 'parts': [{'group': 'product', 'key': 'gi', 'label': 'coğrafi işaret', 'max': 3,
                                                                              'points': 3.0, 'value': 'Örnek PDO'}], **extra})
@@ -16,9 +16,9 @@ def _db(tmp_path):
             ('9000000003', 'cine', {}, {}, score(90, excluded=True), 0),              # 1st degree sit: off the list
             ('9000000004', 'cine', {}, {}, score(95), 1)]                             # gone
     for lid, town, card, land, s, gone in rows:
-        db.execute('INSERT INTO listings(region, listing_id, town, card, land, score, score_at, gone) VALUES(?,?,?,?,?,?,?,?)',
+        db.execute('INSERT INTO region_listings(region, listing_id, town, card, land, score, score_at, gone) VALUES(?,?,?,?,?,?,?,?)',
                    ('latmos', lid, town, json.dumps(card), json.dumps(land), s, 1.0, gone))
-    db.execute("INSERT INTO scans VALUES('s1', 'latmos', 1.0, 2.0, '{}')")
+    db.execute("INSERT INTO region_scans VALUES('s1', 'latmos', 1.0, 2.0, '{}')")
     db.commit()
     return db
 
@@ -32,13 +32,32 @@ def test_the_board_lists_live_scored_listings_best_first_with_their_links(tmp_pa
     assert second['gi'] == 'Örnek PDO' and second['sahibinden'] == 'https://www.sahibinden.com/9000000001' and second['tkgm'].endswith('/12/34')
 
 
-def test_the_publisher_reads_the_olive_store_without_writing_it(tmp_path):
-    _db(tmp_path).close()
-    path = tmp_path / 'regions.sqlite'
-    before = path.stat().st_mtime_ns
-    assert projection.olive_board(path=path)['count'] == 2
-    assert path.stat().st_mtime_ns == before
-    assert projection.olive_board(path=tmp_path / 'missing.sqlite')['rows'] == []
+def _agency(tmp_path):
+    from verda.agency.registry import AgencyConfig
+    from verda.agency.store import AgencyStore
+    store = AgencyStore(tmp_path / 'agency.sqlite', AgencyConfig.load(None), supervisor_agent=None)
+    store.initialize()
+    return store
+
+
+def test_the_publisher_reads_the_region_tables_through_a_read_that_cannot_write(tmp_path):
+    store = _agency(tmp_path)
+    assert projection.olive_board(store)['rows'] == []                   # no region round yet: an empty board, not an error
+    _db(tmp_path, store.path).close()
+    assert projection.olive_board(store)['count'] == 2
+
+
+def test_the_old_region_file_is_moved_into_the_agency_store_once_and_kept(tmp_path):
+    old = _db(tmp_path)                                                   # tmp_path/regions.sqlite, the old layout
+    old.execute("ALTER TABLE region_listings RENAME TO listings")
+    old.execute("ALTER TABLE region_scans RENAME TO scans")
+    old.close()
+    store = _agency(tmp_path)
+    db = regions.region_db(store.path)
+    assert db.execute('SELECT count(*) FROM region_listings').fetchone()[0] == 4 and db.execute('SELECT count(*) FROM region_scans').fetchone()[0] == 1
+    assert not (tmp_path / 'regions.sqlite').exists() and (tmp_path / 'regions.sqlite.moved').exists()
+    regions.region_db(store.path)                                         # a second open copies nothing again
+    assert db.execute('SELECT count(*) FROM region_listings').fetchone()[0] == 4
 
 
 def test_photos_keep_one_entry_per_picture_and_only_the_sites_photo_host():

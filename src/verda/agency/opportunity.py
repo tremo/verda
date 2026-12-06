@@ -333,7 +333,7 @@ def _basis(estimate):
 def excluded_ids(store, mode='local'):
     """Listings the old system or this one has eliminated."""
     out = set()
-    with store.transaction() as con:
+    with store.read() as con:
         for r in con.execute("SELECT a.listing_ref FROM assessments a JOIN (SELECT listing_ref, max(created_at) m FROM assessments WHERE mode=? GROUP BY 1) x "
                              "ON a.listing_ref=x.listing_ref AND a.created_at=x.m WHERE a.mode=? AND a.state='excluded'", (mode, mode)):
             out.add(r[0])
@@ -381,14 +381,14 @@ def rank_all(store, *, mode='local', now=None, land=None, scenarios=False, known
     estimator = comparables.Estimator(peers, hood_of, LAND, _solve)
     ranked = base.ranking(store, {'limit': 1000}, mode=mode, status=status)['ranked']
     texts = {}
-    with store.transaction() as con:
+    with store.read() as con:
         for r in con.execute("SELECT listing_ref, payload FROM observations WHERE tool='sahibinden.read_listing' AND mode=? ORDER BY captured_at,id", (mode,)):
             try:
                 texts[r['listing_ref']] = (json.loads(r['payload']).get('description') or '')
             except ValueError:
                 pass
     enclosed = {}
-    with store.transaction() as con:
+    with store.read() as con:
         for r in con.execute("SELECT listing_ref, payload FROM observations WHERE tool='tkgm.corridor' AND mode=? ORDER BY captured_at,id", (mode,)):
             try:
                 enclosed[r['listing_ref']] = json.loads(r['payload']).get('verdict') == 'all_edges_numbered_neighbors'

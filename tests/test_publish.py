@@ -132,6 +132,8 @@ class SqlStore:
         import contextlib
         return contextlib.nullcontext(self.con)
 
+    read = transaction
+
 
 def test_listings_that_left_the_running_are_published_with_the_reason(monkeypatch):
     from verda.agency import score, queue, listing_dates

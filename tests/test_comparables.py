@@ -223,7 +223,7 @@ def test_price_age_uses_observation_time_not_import_or_claim_creation_time():
     def transaction():
         yield con
     try:
-        assert c.price_dates(SimpleNamespace(transaction=transaction), 'local') == {'observed': 100, 'imported': None, 'edited': 800}
+        assert c.price_dates(SimpleNamespace(read=transaction), 'local') == {'observed': 100, 'imported': None, 'edited': 800}
     finally:
         con.close()
 

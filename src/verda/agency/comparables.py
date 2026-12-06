@@ -62,7 +62,7 @@ def parcel_keys(row, current):
 
 def price_dates(store, mode):
     """Age of the accepted price's actual observation, not the date of a later reimport."""
-    with store.transaction() as con:
+    with store.read() as con:
         rows = con.execute("""SELECT c.id, c.created_at, c.source_kind, o.tool, o.captured_at
             FROM claims c LEFT JOIN observations o ON o.id=c.observation_id AND o.mode=c.mode
             WHERE c.field='price_tl' AND c.mode=? AND c.status='accepted'""", (mode,)).fetchall()

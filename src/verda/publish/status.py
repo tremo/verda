@@ -52,8 +52,9 @@ def build(store, *, mode='local', now=None, running=None, problems=()):
     now = time.time() if now is None else now
     since = midnight(now)
     running = services() if running is None else running
-    with store.transaction() as con:
+    with store.transaction() as con:                 # the outbox table may not exist yet: the only write here
         message.ensure(con)
+    with store.read() as con:                        # the rest only reads: no lock held while the page is counted (5 s on 6 Dec 2026)
         latest = con.execute("SELECT a.listing_ref, a.state FROM assessments a JOIN (SELECT listing_ref, max(seq) m FROM assessments WHERE mode=? GROUP BY 1) x "
                              "ON a.listing_ref=x.listing_ref AND a.seq=x.m WHERE a.mode=?", (mode, mode)).fetchall()
         today = [dict(r) for r in con.execute("SELECT tool, state, count(*) n FROM tool_calls WHERE started_at>=? GROUP BY 1,2", (since,))]

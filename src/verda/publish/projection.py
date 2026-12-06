@@ -256,8 +256,31 @@ def build(store, *, mode='local', now=None, limit=1000):
             where = traceback.extract_tb(error.__traceback__)[-1]
             problems.append(f"Soru onayı listesi hazırlanamadı ({type(error).__name__} · {where.name}:{where.lineno})")
             print('approvals.board failed:', type(error).__name__, f'{where.filename}:{where.lineno}', file=sys.stderr, flush=True)
+    try:                                             # the Zeytinlik tab: the olive channel's last scored round, read from its own store
+        extra.append(('meta', 'olive', olive_board()))
+    except Exception as error:
+        import sys, traceback
+        where = traceback.extract_tb(error.__traceback__)[-1]
+        problems.append(f"Zeytinlik listesi hazırlanamadı ({type(error).__name__} · {where.name}:{where.lineno})")
+        print('olive.board failed:', type(error).__name__, f'{where.filename}:{where.lineno}', file=sys.stderr, flush=True)
     from verda.publish import status as status_page
     return docs + extra + [('meta', 'v2', status), ('meta', 'v2status', status_page.build(store, mode=mode, now=now, problems=problems))]
+
+
+def olive_board(region_key='latmos', path=None):
+    """Read-only: the publisher never writes the olive channel's store."""
+    import sqlite3
+    from pathlib import Path
+    from verda.agency import olive
+    path = Path(path or Path('.local') / 'regions.sqlite')
+    if not path.exists():
+        return {'region': region_key, 'count': 0, 'rows': [], 'lastScanAt': None}
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
+    db.row_factory = sqlite3.Row
+    try:
+        return olive.board(region_key, db=db)
+    finally:
+        db.close()
 
 
 def ask_board(board):

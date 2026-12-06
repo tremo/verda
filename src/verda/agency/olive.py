@@ -914,3 +914,54 @@ def pending_report(sent_at, *, path=REPORT):
     except (OSError, ValueError):
         return None
     return (data['at'], data['text']) if data.get('at') and data['at'] > (sent_at or 0) else None
+
+
+# ---- the dashboard's Zeytinlik tab (owner, 6 Dec 2026: "ilanlarda milas/vs. zeytinlik tabı olsun") ------------------------------------------
+
+
+def board(region_key, *, db=None, limit=200):
+    """The region's live listings as the last round scored them, best first, for the dashboard. Reads the store only: no source is asked,
+    nothing is scored again. Listings a hard rule took off the list (1st/2nd degree sit) are left out, as in the report."""
+    from verda.agency import regions
+    spec = regions.region(region_key)
+    db = db or regions.region_db()
+    rows = []
+    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at FROM listings WHERE region=? AND gone=0 AND score IS NOT NULL',
+                          (region_key,)):
+        row, s = _load(raw), json.loads(raw['score'])
+        if s.get('excluded'):
+            continue
+        card, land, ground = row['card'] or {}, row['land'] or {}, (row['land'] or {}).get('terrain') or {}
+        area, area_warning = sale_area(card, land)
+        trees, trees_how = sale_trees(card, land)
+        sit = land.get('says')
+        parts = [p for p in s.get('parts') or [] if isinstance(p, dict)]
+        gi = next((p['value'] for p in parts if p.get('key') == 'gi' and (p.get('points') or 0) > 0), None)
+        clim = s.get('climate') or {}
+        rows.append({
+            'id': row['listing_id'], 'town': (spec['admin'].get(row['town']) or ('', row['town']))[1], 'place': place_of(row),
+            'parcel': land.get('parcel_key') or _parcel_from_url(land.get('parcel_url')), 'title': card.get('title'),
+            'score': round(s['total'], 1), 'known_max': s.get('known_max'),
+            'area_m2': area, 'area_warning': area_warning, 'price_tl': card.get('price_tl'),
+            'per_m2': round(card['price_tl'] / area) if area and card.get('price_tl') else None,
+            'trees': trees, 'trees_how': trees_how, 'kind': land.get('property_type'),
+            'elevation_m': ground.get('elevation_m'), 'slope_pct': ground.get('slope_pct'), 'faces': ground.get('faces'),
+            'sit': None if not sit else [str(h.get('status')) for h in sit.get('areas') or []],
+            'gi': gi, 'heat40_days': clim.get('heat40_days'),
+            'parts': [{k: p.get(k) for k in ('group', 'label', 'max', 'points', 'value', 'why')} for p in parts],
+            'penalties': s.get('penalties') or [], 'flags': s.get('flags') or [], 'unknown': s.get('unknown') or [],
+            'tkgm': land.get('parcel_url'), 'sahibinden': sahibinden_url(row), 'scored_at': raw['score_at'],
+        })
+    rows.sort(key=lambda r: -r['score'])
+    scan = db.execute('SELECT max(finished_at) FROM scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
+    return {'region': region_key, 'label': spec['label'], 'count': len(rows), 'rows': rows[:limit], 'lastScanAt': scan}
+
+
+def _has_finished(db):
+    return any(c[1] == 'finished_at' for c in db.execute('PRAGMA table_info(scans)'))
+
+
+def _parcel_from_url(url):
+    """".../#ara/idari/149042/103/46" -> "103/46"."""
+    match = re.search(r'/idari/\d+/(\d+)/(\d+)$', str(url or ''))
+    return f'{match[1]}/{match[2]}' if match else None

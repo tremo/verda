@@ -242,6 +242,28 @@ def test_a_person_may_pass_a_security_check_while_the_reader_only_waits():
     assert result['listings'] and progress.count('WAIT')==1 and not b.acts    # it never touched the page
 
 
+@pytest.mark.parametrize('then,code', [(None, None), ('captcha', 'captcha')])
+def test_a_check_page_named_by_its_text_is_waited_on_but_a_captcha_stops_at_once(then, code):
+    pytest.importorskip('jev_ultrafast')
+    target=receipt()['source_url']
+    class Checking(Browser):
+        def __init__(self):
+            super().__init__(target);self.blockers=['unusual_access','unusual_access'];self.reads=0
+        def evaluate(self,script):
+            if script=='location.href':return target
+            self.reads+=1
+            return {**self.raw,'blocker':self.blockers.pop(0) if self.blockers else then}
+    b=Checking();slept=[];progress=[]
+    reader=JevReader(lambda url:b,lambda *a:{'choice':'DONE'},sleep=slept.append,patience=30)
+    if code:
+        with pytest.raises(JevStopped) as error:
+            reader.read(target,job(),progress.append)
+        assert error.value.code==code
+    else:
+        assert reader.read(target,job(),progress.append)['listings']
+    assert slept==[3,3] and progress.count('WAIT')==1 and not b.acts
+
+
 def test_a_check_that_nobody_passes_stops_and_leaves_the_tab_for_the_user():
     pytest.importorskip('jev_ultrafast')
     check='https://www.sahibinden.com/cs/checkLoading?returnUrl=x'

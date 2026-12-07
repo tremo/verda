@@ -821,17 +821,19 @@ class JevReader:
                 raw = browser.evaluate(READ_STATE)
                 # Check challenge/login/off-site before sharing content with a model.
                 from verda.agency.browser import source_url
-                if raw.get('blocker'):
+                # 7 Dec 2026: the page text named the "checking your browser" page before the wait below was reached, so the read stopped after 2 s.
+                # That page alone is waited on; a captcha, a code request or a refusal still stops at once.
+                if raw.get('blocker') and not (raw['blocker'] == 'unusual_access' and self.patience):
                     raise JevStopped(raw['blocker'])
                 # A redirect to a login or a security-check page is named, never reported as a mere read error.
-                signal = classify_url(page['url']) or classify_url(raw.get('url'))
+                signal = raw.get('blocker') or classify_url(page['url']) or classify_url(raw.get('url'))
                 if signal == 'unusual_access' and self.patience:
-                    # Observe only: poll the address. Whoever passes the check does it by hand.
+                    # Observe only: poll the address and the page text. Nothing is clicked, reloaded or opened again.
                     progress('WAIT')
                     waited = 0
-                    while waited < self.patience and signal:
+                    while waited < self.patience and signal == 'unusual_access':
                         self.sleep(3); waited += 3
-                        signal = classify_url(browser.evaluate('location.href'))
+                        signal = classify_url(browser.evaluate('location.href')) or browser.evaluate(READ_STATE).get('blocker')
                     if not signal:
                         continue
                     leave_open = self.keep_open

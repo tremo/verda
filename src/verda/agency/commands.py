@@ -112,6 +112,7 @@ def add_commands(parser, commands):
     region_trees.add_argument('--again', action='store_true', help='Count again parcels already counted')
     region_near = commands.add_parser('agency-region-nearby', help='Measure each parcel against mapped quarries and wind turbines (OpenStreetMap; warnings, no points)')
     region_near.add_argument('--region', choices=['latmos'], default='latmos')
+    region_near.add_argument('--again', action='store_true', help='Measure again parcels already measured')
     region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
     region_sit.add_argument('--region', choices=['latmos'], default='latmos')
     sync = commands.add_parser('agency-inbox-sync')
@@ -184,7 +185,7 @@ def run(args):
         return 0 if not result.get('stopped') else 2
     if command == 'agency-region-nearby':
         from verda.agency import nearby, regions
-        result = nearby.run(args.region, store, db=regions.region_db())
+        result = nearby.run(args.region, store, db=regions.region_db(), again=args.again)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if not result.get('stopped') else 2
     if command == 'agency-region-daily':

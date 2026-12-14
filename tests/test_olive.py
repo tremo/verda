@@ -446,3 +446,49 @@ def test_a_share_sale_is_taken_off_the_list_by_deed_title_or_area():
     assert olive.share_sale({'title': 'Satılık HİSSELİ zeytinlik'}, {}, {}) == 'ilan başlığı hisseli diyor'
     assert olive.share_sale({'area_m2': 20000.0}, {}, {'official_area_m2': 80000.0}).startswith('ilan alanı')
     assert olive.share_sale({'area_m2': 79000.0}, {'attributes': {'tapu durumu': 'Müstakil Tapulu'}}, {'official_area_m2': 80000.0}) is None
+
+
+def test_quarries_and_turbines_near_a_parcel_are_warnings_on_the_card(tmp_path):
+    """The owner, 14 Dec 2026: a quarry near an olive grove matters (dust, trucks, a licence that grows). Measured, shown, no points."""
+    from verda.agency import nearby
+    ring = [[27.0, 37.0], [27.002, 37.0], [27.002, 37.002], [27.0, 37.002], [27.0, 37.0]]      # ~180 x 220 m
+    quarry = [[27.010, 37.0], [27.012, 37.0], [27.012, 37.002], [27.010, 37.002], [27.010, 37.0]]  # ~710 m east
+    far = [[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]
+    data = {'quarries': [quarry, far], 'winds': [[27.003, 37.003]]}
+    got = nearby.distances(ring, data)
+    assert 0.65 < got['quarry_km'] < 0.75 and got['quarries_2km'] == 1 and got['wind_km'] < 0.2
+    over = nearby.distances(ring, {'quarries': [[[26.999, 36.999], [27.001, 36.999], [27.001, 37.001], [26.999, 37.001]]], 'winds': []})
+    assert over['quarry_km'] == 0.0 and over['wind_km'] is None
+    texts = [f['text'] for f in nearby.flags({'nearby': got})]
+    assert texts[0].startswith('açık ocak/maden 7') and 'rüzgâr türbini' in texts[1]
+    assert nearby.flags({'nearby': {'quarry_km': 5.0, 'wind_km': 3.0}}) == []
+    assert nearby.flags({'nearby': over})[0]['text'].startswith('açık ocak/maden parselde ya da bitişiğinde')
+
+
+def test_the_map_layer_is_fetched_once_a_week_and_a_refusal_stops_the_step(tmp_path):
+    import urllib.error
+    from verda.agency import nearby
+    calls = []
+    def fetch(bbox):
+        calls.append(bbox)
+        return {'elements': [{'type': 'way', 'tags': {'landuse': 'quarry'}, 'geometry': [{'lon': 1, 'lat': 2}, {'lon': 1.1, 'lat': 2}, {'lon': 1, 'lat': 2.1}]},
+                             {'type': 'node', 'lon': 3, 'lat': 4, 'tags': {'power': 'generator', 'generator:source': 'wind'}}]}
+    path = tmp_path / 'layer.json'
+    a = nearby.layer(path, '0,0,5,5', now=lambda: 100.0, fetch=fetch)
+    b = nearby.layer(path, '0,0,5,5', now=lambda: 100.0 + 86400, fetch=fetch)
+    assert len(calls) == 1 and a['quarries'] == b['quarries'] and a['winds'] == [[3, 4]]
+    nearby.layer(path, '0,0,5,5', now=lambda: 100.0 + 8 * 86400, fetch=fetch)
+    assert len(calls) == 2
+    def refuse(bbox):
+        raise urllib.error.HTTPError('u', 429, 'slow down', {}, None)
+    from verda.agency import regions
+    class S:
+        path = tmp_path / 'other' / 'agency.sqlite'
+    S.path.parent.mkdir()
+    db = regions.region_db(S.path)
+    db.execute('INSERT INTO region_listings(region, listing_id, town, land) VALUES(?,?,?,?)',
+               ('latmos', '9000000001', 'milas', json.dumps({'ring': [[1.0, 2.0], [1.001, 2.0], [1.001, 2.001], [1.0, 2.0]]})))
+    assert nearby.run('latmos', S, db=db, fetch=refuse)['stopped'] == 'overpass_http_429'
+    near = nearby.run('latmos', S, db=db, fetch=fetch)
+    assert near['checked'] == 1 and near['near_quarry'] == ['9000000001']
+    assert json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])['nearby']['quarry_km'] == 0.0

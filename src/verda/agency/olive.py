@@ -584,6 +584,8 @@ def score(row, spec, crit, climate, median_m2):
     kind = str(land.get('property_type') or '').lower()
     share = None if not kind else 1.0 if 'zeytin' in kind else 0.6 if any(k in kind for k in ('tarla', 'bağ', 'bahçe')) else 0.2
     _part(parts, 'legal', 'kind', g['kind'], share, land.get('property_type'))
+    from verda.agency import nearby
+    flags += nearby.flags(land)                       # quarries and turbines close by: warnings, no points (owner, 14 Dec 2026)
     excluded = None
     shared = share_sale(card, detail, land)
     if shared:
@@ -798,7 +800,7 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
     return lease
 
 
-def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
+def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, nearby_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
           read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
@@ -830,7 +832,7 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
             if done.get('modem') != 'reset' or done.get('probe') != 'ok':
                 return result
     def stop(resource, reason):
-        if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_', 'esri_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
+        if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
     if free('sahibinden'):
         result = (scan or (lambda: regions.scan(store, region_key)))()
@@ -865,6 +867,13 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
         except Exception as error:                   # the count never stops a round
             out['trees'] = {'counted': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
         stop('esri', out['trees'].get('stopped'))
+    if free('overpass'):                             # quarries and wind turbines near each parcel (owner, 14 Dec 2026): warnings
+        from verda.agency import nearby
+        try:
+            out['nearby'] = (nearby_ or (lambda: nearby.run(region_key, store, db=regions.region_db(store.path))))()
+        except Exception as error:
+            out['nearby'] = {'checked': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
+        stop('overpass', out['nearby'].get('stopped'))
     rows, _ = (rank_ or (lambda: rank(region_key)))()
     if free('tkgm') and road_cap != 0:
         order = [r['listing_id'] for r in rows]
@@ -901,7 +910,7 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
     return {'fetched': fetched, 'stopped': stopped}
 
 
-SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)'}
+SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
 
 
 def report_text(out):
@@ -911,6 +920,9 @@ def report_text(out):
     if scan:
         lines.append(f"Yeni/değişen ilan detayı: {scan.get('details_read') or 0}" + (f", kalkan ilan: {scan['gone']}" if scan.get('gone') else '')
                      + (f" (durdu: {scan['stopped']})" if scan.get('stopped') else ''))
+    near = (out.get('nearby') or {}).get('near_quarry') or []
+    if near:
+        lines.append(f"2 km içinde açık ocak/maden olan parsel: {len(near)}")
     if out.get('enrich', {}).get('enriched'):
         lines.append(f"Yeni parsel: {out['enrich']['enriched']}")
     said = out.get('read') or {}
@@ -988,6 +1000,7 @@ def board(region_key, *, db=None, limit=200):
             'tkgm': land.get('parcel_url'), 'sahibinden': sahibinden_url(row), 'scored_at': raw['score_at'],
             'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
             'sat': sat_of(land),
+            'nearby': {k: (land.get('nearby') or {}).get(k) for k in ('quarry_km', 'quarries_2km', 'wind_km')} if land.get('nearby') else None,
         })
     rows.sort(key=lambda r: -r['score'])
     scan = db.execute('SELECT max(finished_at) FROM region_scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None

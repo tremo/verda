@@ -51,6 +51,11 @@ def asset_writes(store, firestore, docs, manifest, mode='local'):
         if collection == projection.COLLECTION:
             for position, asset in enumerate(data.get('photos') or []):
                 wanted[asset] = (doc_id, position)
+        elif (collection, doc_id) == ('meta', 'olive'):             # the dotted satellite picture of each olive parcel (owner, 14 Dec 2026)
+            for row in data.get('rows') or []:
+                asset = (row.get('sat') or {}).get('asset')
+                if asset:
+                    wanted[asset] = (str(row.get('id')), 900)
     out = []
     for asset, (listing, position) in wanted.items():
         key = f'{projection.ASSETS}/{asset}'

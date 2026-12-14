@@ -105,6 +105,11 @@ def add_commands(parser, commands):
     daily.add_argument('--region', choices=['latmos'], default='latmos')
     daily.add_argument('--road', type=int, help='Road checks this round (default: all; 0 = none)')
     daily.add_argument('--resume', action='append', choices=['tkgm', 'says', 'sahibinden'], help="The owner's yes: lift this channel's own stop on a source")
+    region_trees = commands.add_parser('agency-region-trees', help="Count the tree crowns of a region's parcels from Esri satellite imagery (information, no points)")
+    region_trees.add_argument('--region', choices=['latmos'], default='latmos')
+    region_trees.add_argument('--top', type=int, help='Only the best N of the last ranking, in that order')
+    region_trees.add_argument('--limit', type=int, default=None)
+    region_trees.add_argument('--again', action='store_true', help='Count again parcels already counted')
     region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
     region_sit.add_argument('--region', choices=['latmos'], default='latmos')
     sync = commands.add_parser('agency-inbox-sync')
@@ -166,6 +171,15 @@ def run(args):
         return 0
     if command == 'agency-region-rank':
         return region_rank(args)
+    if command == 'agency-region-trees':
+        from verda.agency import olive, regions, trees
+        ids = None
+        if args.top:
+            with store.read() as con:
+                ids = [r['id'] for r in olive.board(args.region, db=con)['rows'][:args.top]]
+        result = trees.run(args.region, store, db=regions.region_db(), limit=args.limit, ids=ids, again=args.again)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if not result.get('stopped') else 2
     if command == 'agency-region-daily':
         from verda.agency import olive
         for resource in args.resume or []:

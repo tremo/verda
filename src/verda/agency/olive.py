@@ -491,6 +491,21 @@ def sale_area(card, land):
     return official or listed, None
 
 
+def share_sale(card, detail, land):
+    """-> why the listing sells a share of a parcel (hisseli), else None. The owner, 14 Dec 2026: "Hisseli satışları ele".
+    Told by the deed status, the listing's own words, or a listed area much smaller than the deed's."""
+    from verda.facts.text import fold
+    deed = str(((detail or {}).get('attributes') or {}).get('tapu durumu') or '')
+    if 'hisse' in fold(deed):
+        return f'tapu durumu: {deed}'
+    for text in (card.get('title'), (detail or {}).get('title')):
+        if text and 'hisse' in fold(text):
+            return 'ilan başlığı hisseli diyor'
+    if sale_area(card, land)[1]:
+        return 'ilan alanı tapudakinden çok küçük (büyük parselde pay)'
+    return None
+
+
 def sale_trees(card, land):
     """-> (trees the sale buys, how it was counted). The deed's count is for the whole parcel: a share gets its part by area."""
     trees, official = tree_count(land.get('property_type')), land.get('official_area_m2')
@@ -570,6 +585,10 @@ def score(row, spec, crit, climate, median_m2):
     share = None if not kind else 1.0 if 'zeytin' in kind else 0.6 if any(k in kind for k in ('tarla', 'bağ', 'bahçe')) else 0.2
     _part(parts, 'legal', 'kind', g['kind'], share, land.get('property_type'))
     excluded = None
+    shared = share_sale(card, detail, land)
+    if shared:
+        excluded = f'elendi: hisseli satış ({shared})'
+        flags.append({'tone': 'bad', 'text': excluded + ' (kayıt duruyor, listede yok)'})
     for area_hit in ((land.get('says') or {}).get('areas') or []):
         status = area_hit.get('status')
         degree = _degree(status)
@@ -678,6 +697,8 @@ def line(i, row):
             f"{card['price_tl'] / 1e6:.2f} M TL" if card.get('price_tl') else '?']
     trees = sale_trees(card, land)[0]
     bits.append(f'{trees} ağaç' if trees else 'ağaç sayısı ?')
+    if (land.get('trees_sat') or {}).get('large') is not None:
+        bits.append(f"uydudan ~{land['trees_sat']['large']} iri taç")
     ground = land.get('terrain') or {}
     if ground.get('elevation_m') is not None:
         bits.append(f"{ground['elevation_m']:.0f} m, %{ground.get('slope_pct', 0):.0f} eğim" + (f", {ground['faces']}" if ground.get('faces') else ''))
@@ -777,7 +798,7 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
     return lease
 
 
-def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
+def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
           read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
@@ -809,7 +830,7 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
             if done.get('modem') != 'reset' or done.get('probe') != 'ok':
                 return result
     def stop(resource, reason):
-        if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
+        if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_', 'esri_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
     if free('sahibinden'):
         result = (scan or (lambda: regions.scan(store, region_key)))()
@@ -837,6 +858,13 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
             out['sit'] = {'stopped': str(blocked)}
             stop('says', str(blocked))
     out['read'] = (read or (lambda: read_texts(region_key, limit=read_cap)))()
+    if free('esri'):                                 # crowns counted from the air for each new parcel (owner, 14 Dec 2026): information, no points
+        from verda.agency import trees
+        try:
+            out['trees'] = (trees_ or (lambda: trees.run(region_key, store, db=regions.region_db(store.path))))()
+        except Exception as error:                   # the count never stops a round
+            out['trees'] = {'counted': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
+        stop('esri', out['trees'].get('stopped'))
     rows, _ = (rank_ or (lambda: rank(region_key)))()
     if free('tkgm') and road_cap != 0:
         order = [r['listing_id'] for r in rows]
@@ -873,7 +901,7 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
     return {'fetched': fetched, 'stopped': stopped}
 
 
-SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası'}
+SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)'}
 
 
 def report_text(out):
@@ -888,6 +916,8 @@ def report_text(out):
     said = out.get('read') or {}
     if said.get('read'):
         lines.append(f"Okunan ilan metni: {said['read']}")
+    if (out.get('trees') or {}).get('counted'):
+        lines.append(f"Uydudan ağaç sayılan parsel: {out['trees']['counted']}")
     road_ = out.get('road') or {}
     if road_:
         lines.append(f"Yol taraması: {road_.get('checked') or 0} parsel" + (f" (durdu: {road_['stopped']})" if road_.get('stopped') else ''))
@@ -957,10 +987,21 @@ def board(region_key, *, db=None, limit=200):
             'penalties': s.get('penalties') or [], 'flags': s.get('flags') or [], 'unknown': s.get('unknown') or [],
             'tkgm': land.get('parcel_url'), 'sahibinden': sahibinden_url(row), 'scored_at': raw['score_at'],
             'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
+            'sat': sat_of(land),
         })
     rows.sort(key=lambda r: -r['score'])
     scan = db.execute('SELECT max(finished_at) FROM region_scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
     return {'region': region_key, 'label': spec['label'], 'count': len(rows), 'rows': rows[:limit], 'lastScanAt': scan}
+
+
+def sat_of(land):
+    """The satellite crown count as the dashboard shows it, else None."""
+    t = land.get('trees_sat')
+    if not t:
+        return None
+    out = {k: t.get(k) for k in ('large', 'all', 'canopy', 'date', 'compare', 'note', 'asset', 'said', 'deed')}
+    out['review'] = (t.get('review') or {}).get('text')
+    return out
 
 
 def _has_finished(db):

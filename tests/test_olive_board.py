@@ -76,6 +76,7 @@ def test_the_owners_decision_shows_on_the_board_and_ele_keeps_a_listing_out_of_t
     db.commit()
     got = {r['id']: r['decision'] for r in olive.board('latmos', db=db)['rows']}
     assert got == {'9000000002': 'excluded', '9000000001': 'shortlist'}          # the board keeps it, so "Elediklerin" can take it back
+    db.execute("UPDATE region_listings SET card=? WHERE listing_id='9000000001'", (json.dumps({'price_tl': 2_000_000.0, 'area_m2': 25000.0}),))   # whole parcel: not a share
     out, _ = olive.rank('latmos', db=db, crit=olive.criteria(), climate=lambda *a, **k: None)
     assert '9000000002' not in [r['listing_id'] for r in out] and '9000000001' in [r['listing_id'] for r in out]      # rank scores again
     assert regions.set_decision(db, 'latmos', '9000000002', '', 't2', 7.0) and regions.decisions(db, 'latmos') == {'9000000001': 'shortlist'}

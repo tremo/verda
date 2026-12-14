@@ -438,3 +438,11 @@ def test_a_neighbourhood_tkgm_writes_differently_is_kept_under_tkgms_name_only_w
     assert found['official_area_m2'] == 25000.0 and note['tkgm_name'] == 'Aşağıgörle'
     found, note = olive._lookup_by_tkgm_name(Tk(), args, {'area_m2': 40000})              # no area agrees: not kept
     assert found == {'found': False} and note['tkgm_name'] is None and len(note['tkgm_names_tried']) == 2
+
+
+def test_a_share_sale_is_taken_off_the_list_by_deed_title_or_area():
+    """The owner, 14 Dec 2026: "Hisseli satışları ele". The record is kept; the listing leaves the ranking."""
+    assert olive.share_sale({}, {'attributes': {'tapu durumu': 'Hisseli Tapu'}}, {}) == 'tapu durumu: Hisseli Tapu'
+    assert olive.share_sale({'title': 'Satılık HİSSELİ zeytinlik'}, {}, {}) == 'ilan başlığı hisseli diyor'
+    assert olive.share_sale({'area_m2': 20000.0}, {}, {'official_area_m2': 80000.0}).startswith('ilan alanı')
+    assert olive.share_sale({'area_m2': 79000.0}, {'attributes': {'tapu durumu': 'Müstakil Tapulu'}}, {'official_area_m2': 80000.0}) is None

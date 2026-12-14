@@ -117,33 +117,36 @@ def distances(ring, data):
             'wind_km': round(min(w), 2) if w else None, 'winds_1km': sum(1 for d in w if d < WIND_WARN_KM)}
 
 
-def run(region_key, store, *, db=None, fetch=_fetch, now=time.time):
-    """Measures every parcel of the region against the week's map data. -> {'checked', 'near_quarry', 'stopped'}."""
+def run(region_key, store, *, db=None, fetch=_fetch, now=time.time, again=False):
+    """Measures the parcels not measured yet (new listings; owner, 14 Dec 2026: "yeni ilan geldikçe bakılsın"), or all with `again`.
+    The map is asked only when there is something to measure. -> {'checked', 'near_quarry', 'stopped'}."""
     from verda.agency import regions
     spec = regions.REGIONS[region_key]
     db = db or regions.region_db(store.path)
+    todo = []
+    for listing_id, raw in db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL', (region_key,)).fetchall():
+        land = json.loads(raw)
+        ring = land.get('ring') or ([[land['centre'][1], land['centre'][0]]] if land.get('centre') else None)
+        if ring and (again or not land.get('nearby')):
+            todo.append((listing_id, land, ring))
+    if not todo:
+        return {'checked': 0, 'near_quarry': [], 'stopped': None}
     try:
         data = layer(Path(store.path).parent / f'regions.nearby-{region_key}.json', spec['bbox'], now, fetch)
     except urllib.error.HTTPError as error:
         if error.code in BLOCKING:                   # a refusal: the channel stops until the owner's yes
             return {'checked': 0, 'near_quarry': [], 'stopped': f'overpass_http_{error.code}'}
         return {'checked': 0, 'near_quarry': [], 'stopped': None, 'error': f'overpass_http_{error.code}'}   # busy server: next round
-    checked, near = 0, []
-    for listing_id, raw in db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL', (region_key,)).fetchall():
-        land = json.loads(raw)
-        ring = land.get('ring') or ([[land['centre'][1], land['centre'][0]]] if land.get('centre') else None)
-        if not ring:
-            continue
+    near = []
+    for listing_id, land, ring in todo:
         found = distances(ring, data)
         found.update({'source': SOURCE, 'layer_at': data['at'], 'at': now(), 'method': 'outline' if land.get('ring') else 'centre'})
-        if land.get('nearby') != found:
-            land['nearby'] = found
-            db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, listing_id))
-        checked += 1
+        land['nearby'] = found
+        db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, listing_id))
         if found['quarry_km'] is not None and found['quarry_km'] < QUARRY_WARN_KM:
             near.append(listing_id)
     db.commit()
-    return {'checked': checked, 'near_quarry': near, 'stopped': None}
+    return {'checked': len(todo), 'near_quarry': near, 'stopped': None}
 
 
 def flags(land):

@@ -867,7 +867,7 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
         except Exception as error:                   # the count never stops a round
             out['trees'] = {'counted': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
         stop('esri', out['trees'].get('stopped'))
-    if free('overpass'):                             # quarries and wind turbines near each parcel (owner, 14 Dec 2026): warnings
+    if free('overpass'):                             # quarries and turbines near each NEW parcel (owner, 14 Dec 2026): warnings
         from verda.agency import nearby
         try:
             out['nearby'] = (nearby_ or (lambda: nearby.run(region_key, store, db=regions.region_db(store.path))))()

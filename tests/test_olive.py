@@ -492,3 +492,6 @@ def test_the_map_layer_is_fetched_once_a_week_and_a_refusal_stops_the_step(tmp_p
     near = nearby.run('latmos', S, db=db, fetch=fetch)
     assert near['checked'] == 1 and near['near_quarry'] == ['9000000001']
     assert json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])['nearby']['quarry_km'] == 0.0
+    asked = len(calls)
+    assert nearby.run('latmos', S, db=db, fetch=refuse) == {'checked': 0, 'near_quarry': [], 'stopped': None}   # nothing new: the map is not asked
+    assert len(calls) == asked and nearby.run('latmos', S, db=db, fetch=fetch, again=True)['checked'] == 1

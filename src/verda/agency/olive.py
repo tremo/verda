@@ -1001,6 +1001,10 @@ def board(region_key, *, db=None, limit=200):
             'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
             'sat': sat_of(land),
             'nearby': {k: (land.get('nearby') or {}).get(k) for k in ('quarry_km', 'quarries_2km', 'wind_km')} if land.get('nearby') else None,
+            'road': (land.get('road') or {}).get('verdict'),
+            'seller_road': ((land.get('said') or {}).get('road') or {}).get('value'),
+            'water': ((land.get('said') or {}).get('water') or {}).get('value'),
+            'variety': ((land.get('said') or {}).get('variety') or {}).get('value'),
             'centre': centre_of(land), 'ring': ring_of(land),
         })
     rows.sort(key=lambda r: -r['score'])

@@ -973,10 +973,13 @@ def board(region_key, *, db=None, limit=200):
         return {'region': region_key, 'label': spec['label'], 'count': 0, 'rows': [], 'lastScanAt': None}
     rows = []
     said = regions.decisions(db, region_key) if _has_table(db, 'region_decisions') else {}
-    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at, first_seen FROM region_listings WHERE region=? AND gone=0 AND score IS NOT NULL',
+    for raw in db.execute('SELECT listing_id, town, card, detail, land, score, score_at, first_seen, gone FROM region_listings WHERE region=? AND score IS NOT NULL',
                           (region_key,)):
+        is_short = said.get(raw['listing_id']) == 'shortlist'
+        if raw['gone'] and not is_short:
+            continue
         row, s = _load(raw), json.loads(raw['score'])
-        if s.get('excluded'):
+        if s.get('excluded') and not is_short:
             continue
         card, land, ground = row['card'] or {}, row['land'] or {}, (row['land'] or {}).get('terrain') or {}
         area, area_warning = sale_area(card, land)
@@ -985,6 +988,9 @@ def board(region_key, *, db=None, limit=200):
         parts = [p for p in s.get('parts') or [] if isinstance(p, dict)]
         gi = next((p['value'] for p in parts if p.get('key') == 'gi' and (p.get('points') or 0) > 0), None)
         clim = s.get('climate') or {}
+        flags = list(s.get('flags') or [])
+        if raw['gone']:
+            flags.insert(0, {'tone': 'warn', 'text': 'İlandan kalktı (kısa listede tutuluyor)'})
         rows.append({
             'id': row['listing_id'], 'town': (spec['admin'].get(row['town']) or ('', row['town']))[1], 'place': place_of(row),
             'parcel': land.get('parcel_key') or _parcel_from_url(land.get('parcel_url')), 'title': card.get('title'),
@@ -996,7 +1002,7 @@ def board(region_key, *, db=None, limit=200):
             'sit': None if not sit else [str(h.get('status')) for h in sit.get('areas') or []],
             'gi': gi, 'heat40_days': clim.get('heat40_days'),
             'parts': [{k: p.get(k) for k in ('group', 'label', 'max', 'points', 'value', 'why')} for p in parts],
-            'penalties': s.get('penalties') or [], 'flags': s.get('flags') or [], 'unknown': s.get('unknown') or [],
+            'penalties': s.get('penalties') or [], 'flags': flags, 'unknown': s.get('unknown') or [],
             'tkgm': land.get('parcel_url'), 'sahibinden': sahibinden_url(row), 'scored_at': raw['score_at'],
             'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
             'sat': sat_of(land),

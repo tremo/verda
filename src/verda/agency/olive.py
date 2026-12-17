@@ -1001,10 +1001,41 @@ def board(region_key, *, db=None, limit=200):
             'photos': photos_of(row), 'decision': said.get(row['listing_id'], ''), 'first_seen': raw['first_seen'],
             'sat': sat_of(land),
             'nearby': {k: (land.get('nearby') or {}).get(k) for k in ('quarry_km', 'quarries_2km', 'wind_km')} if land.get('nearby') else None,
+            'centre': centre_of(land), 'ring': ring_of(land),
         })
     rows.sort(key=lambda r: -r['score'])
     scan = db.execute('SELECT max(finished_at) FROM region_scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
     return {'region': region_key, 'label': spec['label'], 'count': len(rows), 'rows': rows[:limit], 'lastScanAt': scan}
+
+
+def centre_of(land):
+    """[lat, lon] rounded to ~1 m for the dashboard map, else None."""
+    c = (land or {}).get('centre')
+    if isinstance(c, (list, tuple)) and len(c) >= 2:
+        try:
+            return [round(float(c[0]), 5), round(float(c[1]), 5)]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def ring_of(land, max_points=48):
+    """Flat [lat, lon, lat, lon, ...] polygon outline (Firestore forbids nested arrays), else None."""
+    ring = (land or {}).get('ring')
+    if not isinstance(ring, list) or len(ring) < 3:
+        return None
+    pts = ring[0] if isinstance(ring[0], list) and ring[0] and isinstance(ring[0][0], (list, tuple)) else ring
+    if len(pts) < 3:
+        return None
+    step = max(1, (len(pts) + max_points - 1) // max_points)
+    out = []
+    for p in pts[::step]:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            try:
+                out.extend((round(float(p[1]), 5), round(float(p[0]), 5)))
+            except (TypeError, ValueError):
+                return None
+    return out if len(out) >= 6 else None
 
 
 def sat_of(land):

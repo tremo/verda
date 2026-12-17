@@ -31,6 +31,8 @@
       listed_at_text:text(one('.searchResultsDateValue',row))||null};
   });
   const resultText=text(one('.result-text')), totalMatch=resultText.match(/([\d.]+)\s+ilan\b/);
+  const noResults=!totalMatch && /\b(?:ilan|sonuç)\s+bulunamad/.test(lower);
+  const totalReported=totalMatch ? Number(totalMatch[1].replace(/\./g,'')) : (noResults ? 0 : null);
   const fields={};
   // Real pages: dl.classifiedInfoList > div.classifiedInfoItem > dt + dd. Older layout: li > strong + span.
   for (const row of document.querySelectorAll('.classifiedInfoList .classifiedInfoItem, .classifiedInfoList li')) {
@@ -50,6 +52,6 @@
     parcel_key:fields['ada no']&&fields['parsel no'] ? fields['ada no']+'/'+fields['parsel no'] : null,
     description:text(one('#classifiedDescription')).slice(0,16000)||null,attributes,page_text:body.slice(0,8000)||null,photos:photos.length?photos:null} : null;
   const removed=/görüntülemek istediğiniz ilan yayında değil/.test(lower)&&!detailId;
-  return {url:location.href,blocker,removed,listings,detail,
-    total_reported:totalMatch?Number(totalMatch[1].replace(/\./g,'')):null};
+  return {url:location.href,blocker,removed,listings:totalReported===0?[]:listings,detail,
+    total_reported:totalReported};
 })()

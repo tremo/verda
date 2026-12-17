@@ -68,7 +68,7 @@ def describe_failure(error, raw) -> str:
     fields = [str(e['loc'][0]) if e['loc'] else e['type'] for e in error.errors()] if hasattr(error, 'errors') else []
     raw = raw if isinstance(raw, dict) else {}
     return (f"{type(error).__name__}: {','.join(fields) or str(error)[:120]}"
-            f" | detail={'yes' if raw.get('detail') else 'no'} listings={len(raw.get('listings') or [])}"
+            f" | detail={'yes' if raw.get('detail') else 'no'} listings={len(raw.get('listings') or [])} total={raw.get('total_reported')}"
             f" path={urlparse(str(raw.get('url', ''))).path[:80]}")
 
 

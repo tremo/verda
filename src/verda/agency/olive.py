@@ -358,38 +358,44 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     neighbour has no road frontage on the cadastre (the owner checked this verdict on the map, Oct 2026); a gap with a parcel across it or
     a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block stops the run."""
     from verda.agency import corridor, regions
+    from verda.agency.tkgm import BrowserTkgmFetcher
     db = db or regions.region_db()
-    analyse = analyse or (lambda subject: corridor.analyse(subject, delay=ROAD_DELAY))
+    browser = BrowserTkgmFetcher() if analyse is None else None
+    analyse = analyse or (lambda subject: corridor.analyse(subject, fetch=browser, delay=0.3))
     rows = db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
     if order:                                     # best-ranked first, so a daily cap spends its requests where they matter
         place = {listing_id: i for i, listing_id in enumerate(order)}
         rows = sorted(rows, key=lambda r: place.get(r['listing_id'], len(place)))
     lease = lease or contextlib.nullcontext
     done, stopped = 0, None
-    for row in rows:
-        land = json.loads(row['land'])
-        ident = re.search(r'/idari/(\d+)/(\d+)/(\d+)', land.get('parcel_url') or '')
-        if land.get('road') or not ident or land.get('tkgm') != 'found':
-            continue
-        if limit is not None and done >= limit:
-            break
-        try:
-            with lease():
-                if not land.get('ring'):
-                    land['ring'] = ring(land)
-                    if not land['ring']:
-                        land.pop('ring')
-                        continue
-                key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
-                found = analyse({'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
-        except (ResourceBlocked, SourceBusy) as blocked:
-            stopped = str(blocked)
-            break
-        land['road'] = {'checked_at': now(), 'verdict': found['verdict'], 'requests': found.get('requests'),
-                        **({'corridor': found['corridor']} if found.get('corridor') else {})}
-        db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
-        db.commit()
-        done += 1
+    try:
+        for row in rows:
+            land = json.loads(row['land'])
+            ident = re.search(r'/idari/(\d+)/(\d+)/(\d+)', land.get('parcel_url') or '')
+            if land.get('road') or not ident or land.get('tkgm') != 'found':
+                continue
+            if limit is not None and done >= limit:
+                break
+            try:
+                with lease():
+                    if not land.get('ring'):
+                        land['ring'] = ring(land, fetch=browser) if browser is not None else ring(land)
+                        if not land['ring']:
+                            land.pop('ring')
+                            continue
+                    key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
+                    found = analyse({'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
+            except (ResourceBlocked, SourceBusy, TransientToolError) as blocked:
+                stopped = str(blocked)
+                break
+            land['road'] = {'checked_at': now(), 'verdict': found['verdict'], 'requests': found.get('requests'),
+                            **({'corridor': found['corridor']} if found.get('corridor') else {})}
+            db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+            db.commit()
+            done += 1
+    finally:
+        if browser is not None:
+            browser.close()
     return {'checked': done, 'stopped': stopped}
 
 

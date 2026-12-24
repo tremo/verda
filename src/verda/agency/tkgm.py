@@ -249,6 +249,9 @@ class TkgmClient:
         known = {fold(k): v for k, v in cache.get('neighborhoods', {}).items()}
         if fold(name) in known:
             return int(known[fold(name)])
+        if cache.get('complete'):
+            similar = sorted(k for k in cache.get('neighborhoods', {}) if fold(name)[:4] in fold(k))[:8]
+            raise ValueError(f'no single exact administrative match for {name!r}; similar: {similar}')
         province = exact_admin_id(self._get(BASE + '/idariYapi/ilListe'), self.province)
         self.sleep(self.delay)
         district = exact_admin_id(self._get(f'{BASE}/idariYapi/ilceListe/{province}'), self.district)

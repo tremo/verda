@@ -403,6 +403,18 @@ def test_the_mugla_districts_are_searched_with_their_tkgm_names_and_villages():
     assert 'Menteşe' not in crit['gi_areas']                                          # no registered olive-oil GI there
 
 
+def test_the_northern_aydin_mountain_districts_are_configured_with_gi():
+    spec, crit = regions.region('latmos'), olive.criteria()
+    expected = {
+        'germencik': 'Germencik', 'incirliova': 'İncirliova', 'efeler': 'Efeler', 'kosk': 'Köşk',
+        'sultanhisar': 'Sultanhisar', 'nazilli': 'Nazilli', 'kuyucak': 'Kuyucak', 'buharkent': 'Buharkent',
+    }
+    for slug, district in expected.items():
+        assert spec['towns'][slug] == f'/satilik-arsa/aydin-{slug}'
+        assert spec['admin'][slug] == ('Aydın', district)
+        assert crit['gi_areas'][district]['verified'] is True
+
+
 def test_a_tkgm_stop_restarts_the_modem_and_the_step_goes_on(tmp_path):
     store = _agency(tmp_path)
     blocks = tmp_path / 'blocks.json'

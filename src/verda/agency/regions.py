@@ -31,6 +31,14 @@ REGIONS = {
             'bozdogan': '/satilik-arsa/aydin-bozdogan',
             'yenipazar': '/satilik-arsa/aydin-yenipazar',
             'karacasu': '/satilik-arsa/aydin-karacasu',
+            'germencik': '/satilik-arsa/aydin-germencik',
+            'incirliova': '/satilik-arsa/aydin-incirliova',
+            'efeler': '/satilik-arsa/aydin-efeler',
+            'kosk': '/satilik-arsa/aydin-kosk',
+            'sultanhisar': '/satilik-arsa/aydin-sultanhisar',
+            'nazilli': '/satilik-arsa/aydin-nazilli',
+            'kuyucak': '/satilik-arsa/aydin-kuyucak',
+            'buharkent': '/satilik-arsa/aydin-buharkent',
             'mentese': '/satilik-arsa/mugla-mentese',
             'seydikemer': '/satilik-arsa/mugla-seydikemer',
             'koycegiz': '/satilik-arsa/mugla-koycegiz',
@@ -39,13 +47,17 @@ REGIONS = {
         # TKGM's administrative names for each town (province, district): the parcel lookup asks for them by exact name
         'admin': {'milas': ('Muğla', 'Milas'), 'karpuzlu': ('Aydın', 'Karpuzlu'), 'cine': ('Aydın', 'Çine'),
                   'kocarli': ('Aydın', 'Koçarlı'), 'soke': ('Aydın', 'Söke'), 'bozdogan': ('Aydın', 'Bozdoğan'),
-                  'yenipazar': ('Aydın', 'Yenipazar'), 'karacasu': ('Aydın', 'Karacasu'), 'mentese': ('Muğla', 'Menteşe'),
-                  'seydikemer': ('Muğla', 'Seydikemer'), 'koycegiz': ('Muğla', 'Köyceğiz'), 'kavaklidere': ('Muğla', 'Kavaklıdere')},
+                  'yenipazar': ('Aydın', 'Yenipazar'), 'karacasu': ('Aydın', 'Karacasu'),
+                  'germencik': ('Aydın', 'Germencik'), 'incirliova': ('Aydın', 'İncirliova'), 'efeler': ('Aydın', 'Efeler'),
+                  'kosk': ('Aydın', 'Köşk'), 'sultanhisar': ('Aydın', 'Sultanhisar'), 'nazilli': ('Aydın', 'Nazilli'),
+                  'kuyucak': ('Aydın', 'Kuyucak'), 'buharkent': ('Aydın', 'Buharkent'),
+                  'mentese': ('Muğla', 'Menteşe'), 'seydikemer': ('Muğla', 'Seydikemer'),
+                  'koycegiz': ('Muğla', 'Köyceğiz'), 'kavaklidere': ('Muğla', 'Kavaklıdere')},
         'max_price_tl': 9_000_000,
         'min_area_m2': 20_000,
         'elevation_m': (200, 450),          # memecik quality band; 150-550 still counts in part
         'elevation_soft_m': (150, 550),
-        'bbox': '27.10,36.45,29.60,37.95',  # lon/lat box of the twelve towns, for the ministry's sit layer (says.region_check)
+        'bbox': '27.10,36.45,29.60,38.15',  # lon/lat box of the twenty towns (incl. northern Aydın Dağları), for the ministry's sit layer (says.region_check)
     },
 }
 

@@ -15,8 +15,8 @@ import urllib.request
 from verda.agency.registry import ResourceBlocked, TransientToolError
 from verda.facts.model import ADA_GUESSES, area_matches
 
-BASE = 'https://cbsapi.tkgm.gov.tr/megsiswebapi.v3.1/api'
-RATE_CODES = {403, 429}
+BASE = 'https://cbsapi.tkgm.gov.tr/megsiswebapi.v8.1/api'
+RATE_CODES = {401, 403, 429}
 MAX_RING = 200
 _SUFFIX = re.compile(r'\s+(mh\.?|mah\.?|mahallesi)$', re.I)
 
@@ -108,6 +108,123 @@ def validate_feature(payload, neighborhood, neighborhood_id, ada, parcel) -> dic
                          **({'ring': [[round(x, 6), round(y, 6)] for x, y in ring]} if len(ring) <= MAX_RING else {'ring_omitted': True})}}
 
 
+class BrowserTkgmFetcher:
+    """Read-only TKGM v8.1 fetcher that uses the user's already-signed-in `parselsorgu.tkgm.gov.tr` Chrome tab via browser_harness.
+
+    Never reads, prints, or stores credentials/cookies/tokens and never attempts e-Devlet sign-in: any `/login` redirect or
+    401/403/429 stops immediately with `ResourceBlocked`.
+    """
+
+    _HOOK = """(() => {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      window.__verda_tkgm = [];
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__v_url = String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        if (this.__v_url && this.__v_url.toLowerCase().includes('/api/parsel/')) {
+          this.addEventListener('loadend', () => {
+            window.__verda_tkgm.push({url: this.__v_url, status: this.status, text: this.responseText || ''});
+          });
+        }
+        return origSend.apply(this, arguments);
+      };
+    })();"""
+
+    def __init__(self, timeout=12.0):
+        self.timeout = timeout
+        self._sid = None
+        self._script_id = None
+        self._cdp = None
+
+    def _ensure_tab(self):
+        if self._sid is not None:
+            return
+        os.environ.setdefault('BU_NAME', 'verda')
+        try:
+            from browser_harness.admin import ensure_daemon
+            from browser_harness.helpers import cdp
+            ensure_daemon()
+            targets = cdp('Target.getTargets').get('targetInfos') or []
+        except Exception as error:
+            raise ResourceBlocked(f'tkgm_browser_unavailable:{type(error).__name__}') from None
+        tabs = [t for t in targets if t.get('type') == 'page' and 'parselsorgu.tkgm.gov.tr' in (t.get('url') or '')
+                and '/login' not in (t.get('url') or '')]
+        if not tabs:
+            raise ResourceBlocked('tkgm_login_required')
+        self._cdp = cdp
+        self._sid = cdp('Target.attachToTarget', targetId=tabs[0]['targetId'], flatten=True)['sessionId']
+        cdp('Page.enable', session_id=self._sid)
+        self._script_id = cdp('Page.addScriptToEvaluateOnNewDocument', session_id=self._sid, source=self._HOOK).get('identifier')
+
+    def close(self):
+        sid, script_id, cdp = self._sid, self._script_id, self._cdp
+        self._sid = self._script_id = self._cdp = None
+        if sid and cdp:
+            try:
+                if script_id:
+                    cdp('Page.removeScriptToEvaluateOnNewDocument', session_id=sid, identifier=script_id, _response_timeout=5)
+            except Exception:
+                pass
+            try:
+                cdp('Target.detachFromTarget', sessionId=sid, _response_timeout=5)
+            except Exception:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def _navigate_parcel(self, page_url, api_url):
+        self._ensure_tab()
+        cdp, sid = self._cdp, self._sid
+        cdp('Page.navigate', session_id=sid, url=page_url)
+        deadline = time.time() + self.timeout
+        got = None
+        while time.time() < deadline:
+            time.sleep(0.18)
+            raw = cdp('Runtime.evaluate', session_id=sid,
+                      expression='JSON.stringify({href: location.href, items: window.__verda_tkgm || []})',
+                      returnByValue=True)
+            val = json.loads((raw.get('result') or {}).get('value') or '{}')
+            href = val.get('href') or ''
+            if '/login' in href or 'turkiye.gov.tr' in href:
+                raise ResourceBlocked('tkgm_login_required')
+            items = val.get('items') or []
+            if items:
+                got = items[-1]
+                break
+        if got is None:
+            raise TransientToolError('tkgm_browser_timeout')
+        status = int(got.get('status') or 0)
+        if status == 200:
+            return json.loads(got['text'])
+        if status == 404:
+            raise urllib.error.HTTPError(api_url, 404, 'Not Found', None, None)
+        if status == 401:
+            raise ResourceBlocked('tkgm_login_required')
+        if status in (403, 429):
+            raise ResourceBlocked(f'tkgm_http_{status}')
+        if status >= 500 or status == 0:
+            raise TransientToolError('tkgm_server_error')
+        raise urllib.error.HTTPError(api_url, status, f'HTTP {status}', None, None)
+
+    def __call__(self, url):
+        m_idari = re.search(r'/api/parsel/(\d+)/(\d+)/(\d+)/?$', url, re.I)
+        if m_idari:
+            ident, ada, parsel = m_idari.groups()
+            return self._navigate_parcel(f'https://parselsorgu.tkgm.gov.tr/ara/idari/{ident}/{ada}/{parsel}', url)
+        m_coord = re.search(r'/api/parsel/([-0-9.]+)/([-0-9.]+)/?$', url, re.I)
+        if m_coord:
+            lat, lon = m_coord.groups()
+            return self._navigate_parcel(f'https://parselsorgu.tkgm.gov.tr/ara/cografi/{lat}/{lon}', url)
+        return fetch_json(url)
+
+
 class TkgmClient:
     def __init__(self, cache_path=None, fetch=fetch_json, sleep=time.sleep, province='Muğla', district='Datça', delay=1.0):
         self.cache_path, self.fetch, self.sleep = Path(cache_path) if cache_path else None, fetch, sleep
@@ -146,7 +263,11 @@ class TkgmClient:
         return ident
 
     def neighborhood_names(self):
-        """TKGM's own neighbourhood names of the client's district (three list requests). -> [name]."""
+        """TKGM's own neighbourhood names of the client's district (from cache when full, else three list requests). -> [name]."""
+        if self.cache_path and self.cache_path.exists():
+            cached = json.loads(self.cache_path.read_text())
+            if cached.get('complete') and cached.get('neighborhoods'):
+                return list(cached['neighborhoods'].keys())
         province = exact_admin_id(self._get(BASE + '/idariYapi/ilListe'), self.province)
         self.sleep(self.delay)
         district = exact_admin_id(self._get(f'{BASE}/idariYapi/ilceListe/{province}'), self.district)

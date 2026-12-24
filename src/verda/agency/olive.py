@@ -92,46 +92,52 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
     """-> {'enriched': n, 'stopped': reason or None}. A listing is done once; it is done again when its detail was read after its land."""
     from verda.agency import regions
     from verda.agency import terrain as terrain_mod
-    from verda.agency.tkgm import TkgmClient
+    from verda.agency.tkgm import BrowserTkgmFetcher, TkgmClient
     spec = regions.region(region_key)
     db = db or regions.region_db()
     terrain = terrain or terrain_mod.of_ring
+    browser = BrowserTkgmFetcher() if client_for is None else None
     clients = {}
     def client(town):
         province, district = spec['admin'][town]
         if town not in clients:
-            clients[town] = (client_for or (lambda p, d: TkgmClient(cache_path=Path('.local') / f'regions.tkgm-{d}.json', province=p, district=d)))(province, district)
+            clients[town] = (client_for or (lambda p, d: TkgmClient(cache_path=Path('.local') / f'regions.tkgm-{d}.json',
+                                                                    fetch=browser, province=p, district=d, delay=0.2)))(province, district)
         return clients[town]
     rows = db.execute('''SELECT listing_id, town, card, detail FROM region_listings WHERE region=? AND gone=0 AND detail IS NOT NULL
                          AND (land IS NULL OR land_at < detail_at OR json_extract(land, '$.tkgm') LIKE 'error:ValueError:no single exact%')
                          ORDER BY first_seen''', (region_key,)).fetchall()
     done, stopped = 0, None
-    for row in rows[:limit]:
-        detail, card = json.loads(row['detail']), json.loads(row['card'] or '{}')
-        args = _parcel_args(detail, card)
-        land = {'checked_at': now()}
-        try:
-            if args is None:
-                land['tkgm'] = 'no_parcel'
-            else:
-                tk = client(row['town'])
-                try:
-                    found = _lookup(tk, args, card)
-                except ValueError as error:
-                    if 'no single exact administrative match' not in str(error):
-                        raise
-                    found, named = _lookup_by_tkgm_name(tk, args, card)
-                    land.update(named)
-                land.update(_land_from(found, terrain))
-        except (ResourceBlocked, TransientToolError) as blocked:
-            stopped = str(blocked)
-            break
-        except ValueError as error:
-            land['tkgm'] = f'error:ValueError:{str(error)[:90]}'
-        db.execute('UPDATE region_listings SET land=?, land_at=? WHERE region=? AND listing_id=?',
-                   (json.dumps(land, ensure_ascii=False), land['checked_at'], region_key, row['listing_id']))
-        db.commit()
-        done += 1
+    try:
+        for row in rows[:limit]:
+            detail, card = json.loads(row['detail']), json.loads(row['card'] or '{}')
+            args = _parcel_args(detail, card)
+            land = {'checked_at': now()}
+            try:
+                if args is None:
+                    land['tkgm'] = 'no_parcel'
+                else:
+                    tk = client(row['town'])
+                    try:
+                        found = _lookup(tk, args, card)
+                    except ValueError as error:
+                        if 'no single exact administrative match' not in str(error):
+                            raise
+                        found, named = _lookup_by_tkgm_name(tk, args, card)
+                        land.update(named)
+                    land.update(_land_from(found, terrain))
+            except (ResourceBlocked, TransientToolError) as blocked:
+                stopped = str(blocked)
+                break
+            except ValueError as error:
+                land['tkgm'] = f'error:ValueError:{str(error)[:90]}'
+            db.execute('UPDATE region_listings SET land=?, land_at=? WHERE region=? AND listing_id=?',
+                       (json.dumps(land, ensure_ascii=False), land['checked_at'], region_key, row['listing_id']))
+            db.commit()
+            done += 1
+    finally:
+        if browser is not None:
+            browser.close()
     return {'enriched': done, 'waiting': max(0, len(rows) - done), 'stopped': stopped}
 
 

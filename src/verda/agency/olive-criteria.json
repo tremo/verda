@@ -241,7 +241,7 @@
     ]
   },
   "tkgm_modem_reset": {
-    "allowed": true,
-    "_note": "Owner, 29 Nov 2026: no daily cap and no cap on restarts; when TKGM stops (403/429, its per-IP limit) restart the modem (TKGM's own advice) and go on; a step that makes no headway across two restarts stops."
+    "allowed": false,
+    "_note": "Disabled 25 Dec 2026: TKGM Parsel Sorgu moved to e-Devlet browser authentication (megsiswebapi.v8.1); resetting the modem does not restore auth."
   }
 }

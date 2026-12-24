@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from verda.agency.registry import ResourceBlocked
+from verda.agency.registry import ResourceBlocked, TransientToolError
 
 CRITERIA = Path(__file__).with_name('olive-criteria.json')
 CLIMATE_URL = 'https://climate-api.open-meteo.com/v1/climate'
@@ -123,7 +123,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
                     found, named = _lookup_by_tkgm_name(tk, args, card)
                     land.update(named)
                 land.update(_land_from(found, terrain))
-        except ResourceBlocked as blocked:
+        except (ResourceBlocked, TransientToolError) as blocked:
             stopped = str(blocked)
             break
         except ValueError as error:
@@ -899,7 +899,7 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
             continue
         try:
             got = ring(land)
-        except ResourceBlocked as blocked:
+        except (ResourceBlocked, TransientToolError) as blocked:
             stopped = str(blocked)
             break
         if got:

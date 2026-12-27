@@ -190,8 +190,58 @@ def _plain_get(url, timeout=60, token=None):
         return response.read()
 
 
+def browser_fetch(url, timeout=60):
+    """Fetch a SAYS GeoServer URL from the user's already-signed-in `says.csb.gov.tr/citizen` Chrome tab via browser_harness.
+
+    Never reads, prints, or stores tokens outside the browser and never automates e-Devlet sign-in.
+    Returns response bytes on HTTP 200, None when no signed-in `/citizen` tab is open, or raises `ResourceBlocked` on 401/403/429.
+    """
+    import os
+    os.environ.setdefault('BU_NAME', 'verda')
+    try:
+        from browser_harness.admin import ensure_daemon
+        from browser_harness.helpers import cdp
+        ensure_daemon()
+        targets = cdp('Target.getTargets').get('targetInfos') or []
+    except Exception:
+        return None
+    tabs = [t for t in targets if t.get('type') == 'page' and 'says.csb.gov.tr/citizen' in (t.get('url') or '')]
+    if not tabs:
+        return None
+    sid = cdp('Target.attachToTarget', targetId=tabs[0]['targetId'], flatten=True)['sessionId']
+    try:
+        js = f"""(async () => {{
+          const tok = localStorage.getItem('JWTKeycloakToken');
+          if (!tok) return JSON.stringify({{status: 0, no_token: true}});
+          const r = await fetch({json.dumps(url)}, {{
+            headers: {{'Authorization': 'Bearer ' + tok, 'Accept': 'application/json'}}
+          }});
+          const text = r.ok ? await r.text() : '';
+          return JSON.stringify({{status: r.status, text}});
+        }})()"""
+        res = cdp('Runtime.evaluate', session_id=sid, expression=js, awaitPromise=True, returnByValue=True, _response_timeout=timeout)
+        val = json.loads((res.get('result') or {}).get('value') or '{}')
+    finally:
+        try:
+            cdp('Target.detachFromTarget', sessionId=sid, _response_timeout=5)
+        except Exception:
+            pass
+    if val.get('no_token'):
+        return None
+    status = int(val.get('status') or 0)
+    if status == 200 and val.get('text'):
+        return val['text'].encode('utf-8')
+    if status in BLOCKING_CODES:
+        raise ResourceBlocked(f'says_http_{status}')
+    return None
+
+
 def _get(url, timeout=60, *, env_file=None, token_file=None, get=_plain_get, current=session):
-    """One read of the layer. Signed in when the owner configured an account; a refused session is renewed once, then the source stops."""
+    """One read of the layer. Uses the user's open signed-in SAYS browser tab first when present; otherwise falls back to the CSB account."""
+    if get is _plain_get and current is session:
+        from_browser = browser_fetch(url, timeout=timeout)
+        if from_browser is not None:
+            return from_browser
     signed = current(env_file, token_file)
     for attempt in (0, 1):
         try:

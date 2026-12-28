@@ -84,8 +84,8 @@ def add_commands(parser, commands):
     region_scan.add_argument('--region', choices=['latmos'], default='latmos')
     region_scan.add_argument('--town', action='append', help='Only these towns (repeatable)')
     region_scan.add_argument('--no-details', action='store_true')
-    says_login = commands.add_parser('agency-says-login', help="Sign in to the ministry's sit map with the account in .local/says.env and read the layer once")
-    says_login.add_argument('--resume', action='store_true', help='When it works, reopen the sit source that a 401 had stopped')
+    says_login = commands.add_parser('agency-says-login', help="Open the ministry's sit map through e-Devlet, read the whole layer now and renew both copies")
+    says_login.add_argument('--resume', action='store_true', help='When it works, reopen a stopped sit source')
     enrich = commands.add_parser('agency-region-enrich', help="TKGM parcel and terrain for a region's listings (region store only)")
     enrich.add_argument('--region', choices=['latmos'], default='latmos')
     enrich.add_argument('--limit', type=int)
@@ -105,6 +105,8 @@ def add_commands(parser, commands):
     daily.add_argument('--region', choices=['latmos'], default='latmos')
     daily.add_argument('--road', type=int, help='Road checks this round (default: all; 0 = none)')
     daily.add_argument('--resume', action='append', choices=['tkgm', 'says', 'sahibinden', 'esri', 'overpass'], help="The owner's yes: lift this channel's own stop on a source")
+    daily.add_argument('--no-wait', action='store_true', help='Do not wait for the Mac to be unlocked when a login is still needed for the rest')
+    daily.add_argument('--rest', action='store_true', help='Only what needs a login: parcels, sit, roads and the ranking (no listing scan)')
     region_trees = commands.add_parser('agency-region-trees', help="Count the tree crowns of a region's parcels from Esri satellite imagery (information, no points)")
     region_trees.add_argument('--region', choices=['latmos'], default='latmos')
     region_trees.add_argument('--top', type=int, help='Only the best N of the last ranking, in that order')
@@ -113,7 +115,7 @@ def add_commands(parser, commands):
     region_near = commands.add_parser('agency-region-nearby', help='Measure each parcel against mapped quarries and wind turbines (OpenStreetMap; warnings, no points)')
     region_near.add_argument('--region', choices=['latmos'], default='latmos')
     region_near.add_argument('--again', action='store_true', help='Measure again parcels already measured')
-    region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (signed in)")
+    region_sit = commands.add_parser('agency-region-sit', help="Check a region's listings against the ministry's sit layer (renewed through e-Devlet when it is a day old)")
     region_sit.add_argument('--region', choices=['latmos'], default='latmos')
     sync = commands.add_parser('agency-inbox-sync')
     sync.add_argument('--env-file', type=Path)
@@ -157,7 +159,7 @@ def run(args):
         return says_login(store, resume=args.resume)
     if command == 'agency-region-sit':
         from verda.agency import says
-        result = says.region_check(args.region)
+        result = says.region_check(args.region, also=says.layer_path(store))
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return 0
     if command == 'agency-region-enrich':
@@ -166,7 +168,10 @@ def run(args):
         return 0
     if command == 'agency-region-road':
         from verda.agency import olive
-        print(json.dumps(olive.road(args.region, limit=args.limit), ensure_ascii=False))
+        if olive.slow_road_run(Path('.local') / 'road55.lock'):      # two at once would double TKGM's pace
+            print('Yavaş yol taraması zaten çalışıyor; bu komut atlandı.')
+            return 0
+        print(json.dumps(olive.road(args.region, limit=args.limit, lease=olive.tkgm_lease(store), login=True), ensure_ascii=False))
         return 0
     if command == 'agency-region-read':
         from verda.agency import olive
@@ -189,29 +194,7 @@ def run(args):
         print(json.dumps(result, ensure_ascii=False))
         return 0 if not result.get('stopped') else 2
     if command == 'agency-region-daily':
-        from verda.agency import olive
-        for resource in args.resume or []:
-            was = olive.resume_channel(resource)
-            print(f'{resource}: kanal durdurması kaldırıldı' + (f" (durmuştu: {was['reason']})" if was else ' (yoktu)'))
-        import fcntl
-        lock = open(Path('.local') / f'regions.daily-{args.region}.lock', 'w')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)      # one round at a time: a nightly run never doubles a long one still going
-        except BlockingIOError:
-            print('Önceki zeytinlik turu hâlâ sürüyor; bu tur atlandı.')
-            return 0
-        import os, subprocess
-        others = [p for p in subprocess.run(['pgrep', '-f', 'verda agency-region-daily'], capture_output=True, text=True).stdout.split()
-                  if p.isdigit() and int(p) != os.getpid()]
-        if others:                                              # a round started before this lock existed
-            print('Önceki zeytinlik turu hâlâ sürüyor; bu tur atlandı.')
-            return 0
-        result = olive.daily(args.region, store, road_cap=olive.DAILY_ROAD if args.road is None else args.road)
-        top = result.pop('top')
-        print(json.dumps(result, ensure_ascii=False))
-        for row in top:
-            print(row)
-        return 0
+        return region_daily(store, args)
     if command == 'agency-region-scan':
         from verda.agency import regions
         # Only submits and waits: the agency and browser services already running do the reads, one at a time, in Verda's own tab.
@@ -380,40 +363,68 @@ def run(args):
     return {'worker_iterations': steps, 'storage_error':engine.storage_error}
 
 
-def says_login(store, resume=False, *, login=None, fetch=None, now=None):
-    """The owner's check that the sit map sign-in works: a fresh login, then one read of the Datça layer. Prints what happened, never the
-    password or the session. With `resume`, a sit source that a 401 had stopped is reopened (the owner's explicit choice)."""
-    from verda.agency import says
-    if says.credentials() is None:
-        print(f'{says.ENV_FILE} yok ya da eksik: SAYS_USERNAME= ve SAYS_PASSWORD= satırlarını yazın (chmod 600).')
-        return 2
-    try:
-        says.session(fresh=True, now=now, sign_in=login)
-        data = json.loads((fetch or says._get)(_layer_url()))
-    except says.ResourceBlocked as error:
-        print(f'SAYS girişi olmadı: {error}')
+def region_daily(store, args, *, folder=Path('.local')):
+    """One round of the olive channel. At 03:30 the Mac is locked and nobody can sign in, so what needed a login is done by the same process once the Mac
+    is open."""
+    import fcntl
+    from verda.agency import olive
+    for resource in args.resume or []:
+        was = olive.resume_channel(resource)
+        print(f'{resource}: kanal durdurması kaldırıldı' + (f" (durmuştu: {was['reason']})" if was else ' (yoktu)'))
+    lock = open(Path(folder) / f'regions.daily-{args.region}.lock', 'w')
+
+    def take():                                                   # one round at a time: a nightly run never doubles a long one still going
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            print('Önceki zeytinlik turu hâlâ sürüyor; bu tur atlandı.')
+            return False
+
+    def round_(later):
+        result = olive.daily(args.region, store, road_cap=olive.DAILY_ROAD if args.road is None else args.road, later=later)
+        top = result.pop('top')
+        print(json.dumps(result, ensure_ascii=False))
+        for row in top:
+            print(row, flush=True)
+        return result
+
+    if take() and olive.waits_for_login(round_(args.rest)) and not args.no_wait:
+        fcntl.flock(lock, fcntl.LOCK_UN)                          # given back while waiting: a round started by hand is not refused
+        print('Giriş isteyen iş Mac açılınca yapılacak.', flush=True)
+        if olive.wait_until_open() and take():
+            round_(True)
+    return 0
+
+
+def says_login(store, resume=False, *, region='latmos', fetch=None, cache_dir=Path('.local'), now=None):
+    """The owner's check that the sit map can be opened: signs in through e-Devlet (the login app is asked when the password is wanted) and reads the
+    whole layer now, whatever the age of the copies. With `resume`, a stopped sit source is reopened (the owner's explicit choice)."""
+    from verda.agency import olive, says
+    if says.stopped_reason(store) and not resume:
+        print(f'Sit kaynağı durdurulmuş ({says.stopped_reason(store)}); yeniden açmak için: verda agency-says-login --resume')
         return 1
-    print(f"SAYS girişi tamam; Datça katmanında {len(data.get('features') or [])} alan okundu.")
+    try:
+        got = says.region_layer(region, cache_dir=cache_dir, now=now, fetch=fetch, login=True, renew=True, also=says.layer_path(store))
+    except (says.ResourceBlocked, says.TransientToolError) as error:
+        got = {'why': str(error)}
+    if got['why']:
+        print(f"Sit haritası yenilenemedi: {olive.sit_reason(got['why'])}")
+        return 1
+    print(f"Sit haritası e-Devlet oturumuyla okundu: {len(got['data']['features'])} alan; Datça kopyası {says.copy_day(store)} tarihli.")
     if resume:
         with store.transaction() as con:
             open_ = [r['id'] for r in con.execute("SELECT id FROM source_incidents WHERE resource='says' AND state='open'")]
         for incident in open_:
-            store.resolve_source(incident, 'Owner signed in to SAYS with the CSB account (agency-says-login --resume)')
-        print(f'Durdurulmuş SAYS kaynağı yeniden açıldı ({len(open_)} kayıt).' if open_ else 'Açık bir SAYS durdurma kaydı yoktu.')
+            store.resolve_source(incident, 'Owner reopened the sit map (agency-says-login --resume)')
+        print(f'Durdurulmuş sit kaynağı yeniden açıldı ({len(open_)} kayıt).' if open_ else 'Açık bir durdurma kaydı yoktu.')
     return 0
-
-
-def _layer_url():
-    from urllib.parse import urlencode
-    from verda.agency import says
-    return says.LAYER_URL + '?' + urlencode({'service': 'WFS', 'version': '1.0.0', 'request': 'GetFeature', 'typeName': says.LAYER,
-                                             'outputFormat': 'application/json', 'srsName': 'EPSG:4326', 'bbox': says.BBOX + ',EPSG:4326'})
 
 
 def region_rank(args, *, enrich=None, sit=None, rank=None, out=print):
     """The olive channel's list: (optionally) new parcels and sit first, then the score of every live listing, best first."""
     from verda.agency import olive
-    from verda.agency.registry import ResourceBlocked
+    from verda.agency.registry import ResourceBlocked, TransientToolError
     notes = []
     if getattr(args, 'resume_climate', False):
         was = olive.resume_climate()
@@ -423,10 +434,9 @@ def region_rank(args, *, enrich=None, sit=None, rank=None, out=print):
         notes.append(f"Yeni parsel: {result['enriched']}" + (f", durdu: {result['stopped']}" if result['stopped'] else ''))
         try:
             from verda.agency import says
-            checked = (sit or says.region_check)(args.region)
-            notes.append(f"Sit katmanı: {checked['checked']} parsel bakıldı")
-        except ResourceBlocked as blocked:
-            notes.append(f'Sit katmanına bakılamadı: {blocked}')
+            notes.append(olive.sit_text((sit or says.region_check)(args.region)))
+        except (ResourceBlocked, TransientToolError) as blocked:
+            notes.append(f'Sit katmanına bakılamadı: {olive.sit_reason(blocked)}')
     rows, stopped = (rank or olive.rank)(args.region)
     if stopped:
         notes.append(f'İklim verisi durdu: {stopped} (kalanlar iklimsiz puanlandı)')

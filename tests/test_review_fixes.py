@@ -237,27 +237,6 @@ def test_an_unread_inbox_card_with_a_long_preview_is_still_offered_as_a_click_ta
     assert limit >= 1000
 
 
-# ---- the ministry's sit map asks for a login ---------------------------------------------------------------------------------------------------------
-def test_the_sit_map_answering_401_stops_the_source_instead_of_failing_every_listing(monkeypatch):
-    import io
-    import urllib.error
-    from verda.agency import says
-    from verda.agency.registry import ResourceBlocked
-    def answer(code):
-        def urlopen(request, timeout=0):
-            raise urllib.error.HTTPError(request.full_url, code, 'x', {}, io.BytesIO(b''))
-        return urlopen
-    monkeypatch.setattr(says, 'ENV_FILE', says.Path('/nonexistent/says.env'))       # no account configured
-    monkeypatch.setattr(says, 'TOKEN_FILE', says.Path('/nonexistent/says-session.json'))
-    for code, reason in ((401, 'says_login_not_configured'), (403, 'says_http_403'), (429, 'says_http_429')):
-        monkeypatch.setattr(says.urllib.request, 'urlopen', answer(code))
-        with pytest.raises(ResourceBlocked, match=reason):
-            says._get('https://example.test/layer')
-    monkeypatch.setattr(says.urllib.request, 'urlopen', answer(500))
-    with pytest.raises(urllib.error.HTTPError):                                  # a server error is not a block
-        says._get('https://example.test/layer')
-
-
 # ---- a conversation that went missing is read again without a question waiting -------------------------------------------------------------------------
 def _sql(store, query, *args):
     con = sqlite3.connect(store.path)

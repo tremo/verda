@@ -190,106 +190,188 @@ def test_a_closed_sit_source_with_a_copy_is_information_not_an_alarm(tmp_path):
     assert item['kind'] == 'source_blocked' and item['severity'] == 'action'
 
 
-# ---- signing in to the ministry's map with the owner's CSB account (synthetic login service; no network) ----------------------------
+# ---- opening the ministry's map through e-Devlet (a synthetic tab; no browser, no network) ------------------------------------------
 
-import io
-import urllib.error
+import os
 
 import pytest
 
-FORM = ('<html><form id="kc-form-login" action="https://giris.csb.gov.tr/auth/realms/CSB/login-actions/authenticate?session_code=a&amp;tab_id=b" '
-        'method="post"><input name="username"><input name="password" type="password"><input name="credentialId"></form></html>')
+from verda.agency.registry import ResourceBlocked, TransientToolError
 
 
-def _jwt(exp):
-    import base64
-    part = base64.urlsafe_b64encode(json.dumps({'exp': exp}).encode()).decode().rstrip('=')
-    return f'h.{part}.s'
+@pytest.fixture(autouse=True)
+def door():
+    says._closed.update(until=0.0, why='')               # a closed sign-in is remembered for an hour within one process
 
 
-APP_KEY = _jwt(5000)
+class Tab:
+    """Stands in for says.Page: shows the given states one after the other (the last one stays) and answers one request."""
+    opened = 0
+
+    def __init__(self, states, answer=(200, '{"features": []}')):
+        self.states, self.answer, self.pressed, self.asked = list(states), answer, [], []
+
+    def __call__(self):
+        return self
+
+    def __enter__(self):
+        self.opened += 1
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def state(self):
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+    def press(self, selector):
+        self.pressed.append(selector)
+
+    def fetch(self, url, timeout):
+        self.asked.append(url)
+        return self.answer
 
 
-class FakeLogin:
-    """Stands in for urllib's opener: the form page, then the answer to the posted form."""
-    def __init__(self, answer, form=FORM, exchange=None):
-        self.answer, self.form, self.posted = answer, form, []
-        self.exchange = exchange if exchange is not None else {'hasError': False, 'data': APP_KEY}
-
-    def open(self, request, timeout=None):
-        if request.data is None:
-            return io.BytesIO(self.form.encode())
-        if request.full_url == says.EXCHANGE_URL:
-            self.exchanged = json.loads(request.data)
-            return io.BytesIO(json.dumps(self.exchange).encode())
-        self.posted.append((request.full_url, dict(urllib.parse.parse_qsl(request.data.decode()))))
-        if isinstance(self.answer, str) and self.answer.startswith('https://'):
-            raise urllib.error.HTTPError(request.full_url, 302, 'Found', {'Location': self.answer}, None)
-        return io.BytesIO(self.answer.encode())
+def clock():
+    """A clock that a pause moves on, so nothing really waits."""
+    at = [0.0]
+    return {'sleep': lambda s: at.__setitem__(0, at[0] + s), 'clock': lambda: at[0]}
 
 
-def env(tmp_path, text='SAYS_USERNAME=owner@example.com\nSAYS_PASSWORD="s3cret"\n'):
-    path = tmp_path / 'says.env'
-    path.write_text(text)
-    return path
+def test_an_open_e_devlet_session_needs_only_the_ministrys_two_buttons():
+    tab = Tab(['wait', 'home', 'home', 'wait', 'ministry', 'ministry', 'wait', 'open'])
+    says.sign_in(tab, **clock())
+    assert tab.pressed == ['button.btn-vatandas', 'a#social-edevlet']                    # each once, in this order
+    already = Tab(['open'])
+    says.sign_in(already, **clock())
+    assert already.pressed == []
 
 
-def test_the_owners_account_signs_in_and_only_the_login_form_receives_it(tmp_path):
-    fake = FakeLogin('https://says.csb.gov.tr/#state=x&access_token=TOKEN1&token_type=bearer&expires_in=300')
-    got = says.login(env(tmp_path), now=1000.0, opener=fake)
-    assert fake.exchanged == {'token': 'TOKEN1'}                                   # the login is traded for SAYS's own key
-    assert got == {'access_token': APP_KEY, 'expires_at': 5000 - 60}
-    url, form = fake.posted[0]
-    assert urllib.parse.urlparse(url).hostname == 'giris.csb.gov.tr'
-    assert form['username'] == 'owner@example.com' and form['password'] == 's3cret'
+@pytest.mark.parametrize('states,why', [(['home', 'ministry', 'password'], 'says_password_wanted'), (['home', 'ministry', 'consent'], 'says_consent_wanted'),
+                                        (['home'], 'says_sign_in_timeout'), (['wait'], 'says_sign_in_timeout')])
+def test_a_page_that_wants_the_password_or_a_decision_is_left_to_the_owner(states, why):
+    tab = Tab(states)
+    with pytest.raises(says.SignInNeeded, match=why):
+        says.sign_in(tab, **clock())
+    assert len(tab.pressed) == len(set(tab.pressed))                                      # a page that does not move on is not pressed again and again
 
 
-def test_a_login_that_is_not_the_plain_form_stops_for_the_owner(tmp_path):
-    with pytest.raises(says.LoginStopped, match='says_login_not_configured'):
-        says.login(tmp_path / 'missing.env', opener=FakeLogin('x'))
-    with pytest.raises(says.LoginStopped, match='says_login_rejected'):          # the form came back: wrong password
-        says.login(env(tmp_path), opener=FakeLogin('<form id="kc-form-login" action="https://giris.csb.gov.tr/x">Invalid username or password</form>'))
-    with pytest.raises(says.LoginStopped, match='says_login_needs_person'):      # a one-time code asked after the password
-        says.login(env(tmp_path), opener=FakeLogin('<form action="https://giris.csb.gov.tr/x"><input name="otp"></form>'))
-    with pytest.raises(says.LoginStopped, match='says_login_form_changed'):      # a captcha on the form itself, or a form posting elsewhere
-        says.login(env(tmp_path), opener=FakeLogin('x', form=FORM.replace('</form>', '<div class="g-recaptcha"></div></form>')))
-    with pytest.raises(says.LoginStopped, match='says_login_form_changed'):
-        says.login(env(tmp_path), opener=FakeLogin('x', form=FORM.replace('giris.csb.gov.tr', 'evil.example')))
+def test_a_closed_sign_in_is_no_stop_of_the_source_but_a_refusal_is():
+    assert says._get('u', page=Tab(['open'])) == b'{"features": []}'
+    for status, error, why in ((401, says.SignInNeeded, 'says_key_refused'), (403, ResourceBlocked, 'says_http_403'), (429, ResourceBlocked, 'says_http_429'),
+                               (500, TransientToolError, 'says_server_500')):
+        says._closed.update(until=0.0)
+        with pytest.raises(error, match=why):
+            says._get('u', page=Tab(['open'], (status, '')))
+    assert not issubclass(says.SignInNeeded, ResourceBlocked)
 
 
-def test_the_session_is_kept_privately_until_it_runs_out(tmp_path):
-    calls = []
-    def sign_in(env_file, now):
-        calls.append(now)
-        return {'access_token': f'T{len(calls)}', 'expires_at': now + 100}
-    token_file = tmp_path / 'session.json'
-    assert says.session(env(tmp_path), token_file, now=0, sign_in=sign_in)['access_token'] == 'T1'
-    assert says.session(env(tmp_path), token_file, now=50, sign_in=sign_in)['access_token'] == 'T1'     # still valid: no new login
-    assert says.session(env(tmp_path), token_file, now=150, sign_in=sign_in)['access_token'] == 'T2'    # ran out: signs in again
-    assert oct(token_file.stat().st_mode & 0o777) == '0o600'
-    assert says.session(tmp_path / 'none.env', tmp_path / 'other.json', now=0, sign_in=sign_in) is None
+def test_the_login_app_is_asked_once_and_only_when_allowed(monkeypatch):
+    monkeypatch.setattr(says, 'sign_in', lambda tab, real=says.sign_in: real(tab, **clock()))
+    asked = []
+    def app(answer):
+        return lambda site: asked.append(site) or answer
+    closed = Tab(['password'])
+    for _ in range(2):
+        with pytest.raises(says.SignInNeeded, match='says_password_wanted'):
+            says._get('u', page=closed, ask=app('READY'))
+    assert asked == [] and closed.opened == 1                                             # not allowed to log in, and the closed door is not tried again at once
+    with pytest.raises(says.SignInNeeded, match='says_password_wanted:mac_locked'):
+        says._get('u', page=Tab(['password']), login=True, ask=app('mac_locked'))
+    opens = Tab(['password', 'open'])
+    assert says._get('u', page=opens, login=True, ask=app('READY')) == b'{"features": []}'
+    assert asked == ['says', 'says'] and opens.opened == 2
 
 
-def test_a_refused_session_is_renewed_once_then_the_source_stops(tmp_path):
-    sessions, tokens = iter([{'access_token': 'OLD'}, {'access_token': 'NEW'}]), []
-    def current(env_file, token_file, fresh=False):
-        return next(sessions)
-    def get(url, timeout, token):
-        tokens.append(token)
-        if token == 'OLD':
-            raise urllib.error.HTTPError(url, 401, 'Unauthorized', {}, None)
-        return b'{"features": []}'
-    assert says._get('u', get=get, current=current) == b'{"features": []}' and tokens == ['OLD', 'NEW']
-    def always_401(url, timeout, token):
-        raise urllib.error.HTTPError(url, 401, 'Unauthorized', {}, None)
-    with pytest.raises(says.ResourceBlocked, match='says_http_401'):
-        says._get('u', get=always_401, current=lambda *a, **k: {'access_token': 'X'})
-    with pytest.raises(says.ResourceBlocked, match='says_login_not_configured'):
-        says._get('u', get=always_401, current=lambda *a, **k: None)
-    def slow_down(url, timeout, token):
-        raise urllib.error.HTTPError(url, 429, 'Too Many Requests', {}, None)
-    with pytest.raises(says.ResourceBlocked, match='says_http_429'):              # a 429 is never retried
-        says._get('u', get=slow_down, current=lambda *a, **k: {'access_token': 'X'})
+def test_a_browser_that_is_not_there_is_an_error_not_an_answer():
+    with pytest.raises(TransientToolError, match='says_browser_unavailable'):             # conftest refuses the real one
+        says._get('u')
+
+
+def test_a_layer_that_came_cut_short_never_replaces_the_copy(tmp_path):
+    path = tmp_path / 'layer.json'
+    three = [area('1.Derece Doğal Sit Alanı'), area('2.Derece Doğal Sit Alanı'), area('3.Derece Doğal Sit Alanı')]
+    answer = lambda **data: (lambda url: json.dumps(data).encode())
+    says.download(path, answer(features=three, numberMatched=3), says.BBOX)
+    before = path.read_text()
+    for bad, why in ((answer(features=three[:2], numberMatched=3), 'says_layer_cut_short'), (answer(features=three[:1]), 'says_layer_shrank_3_to_1'),
+                     (answer(features=[]), 'says_layer_shrank_3_to_0'), (answer(error='x'), 'says_layer_unreadable')):
+        with pytest.raises((TransientToolError, ValueError), match=why):
+            says.download(path, bad, says.BBOX)
+        assert path.read_text() == before and [f.name for f in tmp_path.iterdir()] == ['layer.json']
+    says.download(path, answer(features=three[:2], numberMatched=2), says.BBOX)            # one area less is a change, not a fault
+    assert len(says.saved_layer(path)[0]['features']) == 2
+
+
+def test_the_last_copy_answers_with_its_date_while_the_door_is_closed(tmp_path):
+    path = tmp_path / 'layer.json'
+    def closed(url):
+        raise says.SignInNeeded('says_password_wanted')
+    with pytest.raises(says.SignInNeeded):                                                 # nothing was ever read: no answer is made up
+        says.current_layer(path, 5e9, closed)
+    path.write_text(json.dumps(layer_of(area('2.Derece Doğal Sit Alanı'))))
+    os.utime(path, (1000, 1000))
+    data, as_of, origin, why = says.current_layer(path, 1000 + 3 * 86400, closed)
+    assert (len(data['features']), as_of, origin, why) == (1, 1000, 'saved_copy', 'says_password_wanted')
+    assert says.current_layer(path, 1000 + 3600, lambda url: 1 / 0)[2:] == ('live', None)  # the day's copy: nobody is asked
+    assert says.current_layer(path, 5e9, lambda url: 1 / 0, closed='says_http_403')[2:] == ('saved_copy', 'says_http_403')
+    live = lambda url: json.dumps(layer_of(area('1.Derece Doğal Sit Alanı'))).encode()
+    assert says.current_layer(path, 1000 + 3600, live, renew=True)[2:] == ('live', None)
+    assert 'Derece' in path.read_text() and says.saved_layer(path)[0]['features'][0]['properties']['SitDurum'].startswith('1')
+
+
+def region_store(tmp_path, **lands):
+    from verda.agency import regions
+    db = regions.region_db(tmp_path / 'regions.sqlite')
+    for lid, land in lands.items():
+        db.execute('INSERT INTO region_listings(region, listing_id, land) VALUES(?,?,?)', ('latmos', lid.strip('_'), json.dumps(land)))
+    db.commit()
+    return db
+
+
+def test_one_download_renews_datcas_copy_too(tmp_path):
+    db, datca = region_store(tmp_path, _111={'centre': [36.75, 27.55]}), tmp_path / 'datca.json'
+    far = area('3.Derece Doğal Sit Alanı', 28.5, 28.6, 37.4, 37.5)                         # inside the region's box, outside Datça's
+    fetch = lambda url: json.dumps(layer_of(area('1.Derece Doğal Sit Alanı'), far)).encode()
+    got = says.region_check('latmos', db=db, cache_dir=tmp_path, fetch=fetch, also=datca)
+    assert got['layer_areas'] == 2 and got['why'] is None and got['stopped'] is None
+    copy, saved_at = says.saved_layer(datca)
+    assert [f['properties']['SitDurum'] for f in copy['features']] == ['1.Derece Doğal Sit Alanı'] and saved_at == pytest.approx(got['as_of'], abs=1)
+    # a copy that is not from the live layer renews nothing
+    os.utime(says.region_layer_path('latmos', tmp_path), (1000, 1000))
+    os.utime(datca, (900, 900))
+    def closed(url):
+        raise says.SignInNeeded('says_password_wanted:mac_locked')
+    got = says.region_check('latmos', db=db, cache_dir=tmp_path, fetch=closed, also=datca)
+    assert got['checked'] == 1 and got['as_of'] == 1000 and got['why'] == 'says_password_wanted:mac_locked' and datca.stat().st_mtime == 900
+
+
+def test_a_refusal_by_the_ministry_is_reported_and_the_copy_still_answers(tmp_path):
+    db = region_store(tmp_path, _111={'centre': [36.75, 27.55]})
+    def refused(url):
+        raise ResourceBlocked('says_http_403')
+    with pytest.raises(ResourceBlocked):
+        says.region_check('latmos', db=db, cache_dir=tmp_path, fetch=refused)
+    path = says.region_layer_path('latmos', tmp_path)
+    path.write_text(json.dumps(layer_of(area('1.Derece Doğal Sit Alanı'))))
+    os.utime(path, (1000, 1000))
+    got = says.region_check('latmos', db=db, cache_dir=tmp_path, fetch=refused)
+    assert got['checked'] == 1 and got['stopped'] == got['why'] == 'says_http_403'
+    # the next round is told that the source is stopped: nobody is asked, and it is not a new stop
+    got = says.region_check('latmos', db=db, cache_dir=tmp_path, fetch=lambda url: 1 / 0, closed='channel_stop:says_http_403')
+    assert got['checked'] == 1 and got['stopped'] is None and got['why'] == 'channel_stop:says_http_403'
+
+
+def test_the_login_app_is_spent_on_the_layer_only_when_the_copy_is_old(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(says, '_get', lambda url, timeout=60, *, login=False: seen.append(login) or json.dumps(layer_of(area('1.Derece Doğal Sit Alanı'))).encode())
+    db, path = region_store(tmp_path), says.region_layer_path('latmos', tmp_path)
+    says.region_check('latmos', db=db, cache_dir=tmp_path)                                  # no copy yet
+    for days in (2, 8):
+        at = says.time.time() - days * 86400
+        os.utime(path, (at, at))
+        says.region_check('latmos', db=db, cache_dir=tmp_path)
+    assert seen == [True, False, True]
 
 
 def test_a_region_is_checked_on_the_parcel_centre_and_kept_in_its_own_store(tmp_path):
@@ -303,26 +385,26 @@ def test_a_region_is_checked_on_the_parcel_centre_and_kept_in_its_own_store(tmp_
     got = says.region_check('latmos', db=db, cache_dir=tmp_path, now=10.0, fetch=lambda url: json.dumps(layer).encode())
     assert got['checked'] == 2 and got['in_area'] == [('111', ['1.Derece Doğal Sit Alanı'])]
     land = json.loads(db.execute("SELECT land FROM region_listings WHERE listing_id='222'").fetchone()['land'])
-    assert land['says'] == {'checked_at': 10.0, 'method': 'parcel_centre', 'areas': []}
+    assert land['says'] == {'checked_at': 10.0, 'layer_as_of': got['as_of'], 'method': 'parcel_centre', 'areas': []}
 
 
-def test_the_owners_login_check_reports_without_showing_the_secret_and_reopens_only_when_asked(tmp_path, monkeypatch, capsys):
+def test_the_owners_login_check_reads_the_whole_layer_and_reopens_only_when_asked(tmp_path, capsys):
     from verda.agency import commands
     from test_facts import python_listing_store as make
     store, _ = make(tmp_path, [listing_payload()])
-    monkeypatch.setattr(says, 'ENV_FILE', env(tmp_path))
-    monkeypatch.setattr(says, 'TOKEN_FILE', tmp_path / 'session.json')
-    with store.transaction() as con:
-        con.execute("INSERT INTO source_incidents(id,resource,mode,reason,state,created_at) VALUES('i1','says','local','says_http_401','open',1)")
-        con.execute("INSERT OR REPLACE INTO resources(key, halted) VALUES('says', 'says_http_401')")
-    login = lambda env_file, now: {'access_token': 'SECRET-TOKEN', 'expires_at': 9e12}
     layer = json.dumps(layer_of(area('2.Derece Doğal Sit Alanı'))).encode()
-    assert commands.says_login(store, login=login, fetch=lambda url: layer) == 0
-    assert stopped(store) == 'says_http_401'                                       # without --resume nothing is reopened
-    assert commands.says_login(store, resume=True, login=login, fetch=lambda url: layer) == 0
-    assert stopped(store) is None
-    out = capsys.readouterr().out
-    assert '1 alan okundu' in out and 'SECRET' not in out and 's3cret' not in out
+    ask = lambda fetch, **more: commands.says_login(store, fetch=fetch, cache_dir=tmp_path, **more)
+    assert ask(lambda url: layer) == 0 and says.copy_day(store) is not None
+    assert '1 alan' in capsys.readouterr().out
+    def closed(url):
+        raise says.SignInNeeded('says_password_wanted:daily_limit')
+    assert ask(closed) == 1                                                                 # today's copy does not hide that the door is closed
+    assert 'günlük giriş hakkı' in capsys.readouterr().out
+    with store.transaction() as con:
+        con.execute("INSERT INTO source_incidents(id,resource,mode,reason,state,created_at) VALUES('i1','says','local','says_http_403','open',1)")
+        con.execute("INSERT OR REPLACE INTO resources(key, halted) VALUES('says', 'says_http_403')")
+    assert ask(lambda url: 1 / 0) == 1 and stopped(store) == 'says_http_403'                # a stopped source is not even asked without --resume
+    assert ask(lambda url: layer, resume=True) == 0 and stopped(store) is None
 
 
 def stopped(store):
@@ -348,10 +430,18 @@ def test_telegram_writes_the_zone_in_red():
     assert '🔴' not in telegram.card(row(['natural_sit_second_degree']))
 
 
-def test_a_refused_exchange_stops_for_the_owner(tmp_path):
-    good = 'https://says.csb.gov.tr/#access_token=T&expires_in=300'
-    with pytest.raises(says.LoginStopped, match='says_exchange_refused'):
-        says.login(env(tmp_path), opener=FakeLogin(good, exchange={'hasError': True, 'message': 'x', 'data': None}))
+def test_an_answer_about_another_parcel_is_not_written(tmp_path):
+    """The listing's parcel is corrected while the layer is being read: the old parcel's answer must not land on the new one."""
+    db = region_store(tmp_path, _111={'centre': [36.75, 27.55], 'parcel_url': 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/3'})
+    class Db:
+        def execute(self, sql, args=()):
+            if sql.startswith('UPDATE'):
+                db.execute("UPDATE region_listings SET land=json_set(land, '$.parcel_url', 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/9')")
+            return db.execute(sql, args)
+        def commit(self):
+            db.commit()
+    says.region_check('latmos', db=Db(), cache_dir=tmp_path, fetch=lambda url: json.dumps(layer_of(area('1.Derece Doğal Sit Alanı'))).encode())
+    assert 'says' not in json.loads(db.execute('SELECT land FROM region_listings').fetchone()['land'])
 
 
 def test_a_region_that_grew_is_not_checked_against_the_copy_of_its_old_box(tmp_path, monkeypatch):

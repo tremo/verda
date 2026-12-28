@@ -81,7 +81,7 @@ def test_quota_reason_is_a_stop(monkeypatch, tmp_path):
     assert fetch.browser is None
 
 
-def test_road_reports_interrupted_listing_without_saving_a_verdict(monkeypatch):
+def test_road_reports_interrupted_listing_without_saving_a_verdict(monkeypatch, tmp_path):
     import sqlite3
     from verda.agency import olive, corridor
     db = sqlite3.connect(':memory:')
@@ -89,10 +89,10 @@ def test_road_reports_interrupted_listing_without_saving_a_verdict(monkeypatch):
     db.execute('create table region_listings(region,listing_id,gone,land,first_seen)')
     land = '{"tkgm":"found","parcel_url":"/ara/idari/1/2/3","ring":[[28,37],[28,38],[29,37],[28,37]]}'
     db.execute('insert into region_listings values(?,?,?,?,?)', ('latmos', '42', 0, land, 1))
-    def blocked(subject, **options):
-        assert options['delay'] >= 5
+    def blocked(subject, ask, **options):
+        assert isinstance(ask, olive.RoadQuestions) and ask.GAP >= 60 and ask.A_DAY < 120      # TKGM refused after 120 to 182 questions
         raise bridge.ResourceBlocked('tkgm_extension_blocked_HTTP_403')
-    monkeypatch.setattr(corridor, 'analyse', blocked)
+    monkeypatch.setattr(corridor, 'frontage', blocked)
     result = olive.road('latmos', db=db)
     assert result['pending_listing_id'] == '42' and result['checked'] == 0
     assert db.execute('select land from region_listings').fetchone()[0] == land
@@ -221,3 +221,98 @@ def test_only_the_daily_round_may_ask_for_a_login(monkeypatch, tmp_path):
     with pytest.raises(bridge.ResourceBlocked):
         fetch(bridge.BASE + '/parsel/42516/0/941')
     assert actions(run) == ['query-ucbp']
+
+
+def tkgm_bridge(monkeypatch, tmp_path, app, closed_for=1):
+    """TKGM's session is closed for the first `closed_for` questions, or until the app opens it."""
+    _, run = setup_bridge(monkeypatch, tmp_path, None)
+    (tmp_path / 'tkgm-ac').touch()
+    state = {'closed': closed_for}
+    def answer(command, **_):
+        if command[0].endswith('tkgm-ac'):
+            state['closed'] -= 1
+            return Mock(returncode=app[0], stderr=app[1])
+        return Mock(returncode=1, stderr='AUTH_REQUIRED') if state['closed'] > 0 else Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}')
+    run.side_effect = answer
+    return run, state
+
+
+POINT = bridge.BASE + '/parsel/37.0000000/28.0000000/'
+
+
+def test_a_closed_tkgm_session_is_reopened_by_the_owners_app_and_the_question_asked_again(monkeypatch, tmp_path):
+    run, state = tkgm_bridge(monkeypatch, tmp_path, (0, 'READY'))
+    fetch = bridge.RegionFetcher(login=True)
+    assert fetch(POINT)['type'] == 'Feature'
+    commands = [[call.args[0][0].rsplit('/', 1)[1], *call.args[0][1:2]] for call in run.call_args_list]
+    assert commands == [['verda-parsel', 'status'], ['tkgm-ac'], ['verda-parsel', 'status'], ['verda-parsel', 'lookup']]      # no argument: TKGM
+    state['closed'] = 1                                                                     # closes again at once: not reopened a second time
+    with pytest.raises(bridge.ResourceBlocked, match='tkgm_login_required'):
+        fetch(POINT)
+    fetch.tkgm_opened -= fetch.TKGM_SESSION                                                 # an hour later it is
+    assert fetch(POINT)['type'] == 'Feature'
+
+
+def test_a_login_the_app_refused_is_not_asked_for_again_in_the_same_run(monkeypatch, tmp_path):
+    run, _ = tkgm_bridge(monkeypatch, tmp_path, (1, 'mac_locked'), closed_for=9)
+    fetch = bridge.RegionFetcher(login=True)
+    for _ in range(2):
+        with pytest.raises(bridge.ResourceBlocked, match='tkgm_login_required'):
+            fetch(POINT)
+    assert fetch.tkgm_login == 'mac_locked' and sum(call.args[0][0].endswith('tkgm-ac') for call in run.call_args_list) == 1
+    run.reset_mock()
+    with pytest.raises(bridge.ResourceBlocked):                                             # and without permission nobody is asked
+        bridge.RegionFetcher()(POINT)
+    assert not any(call.args[0][0].endswith('tkgm-ac') for call in run.call_args_list)
+
+
+@pytest.mark.parametrize('code,said,want', [(0, 'x\nREADY', 'READY'), (1, 'daily_limit', 'daily_limit'), (1, '', 'NO_RESULT'), (0, 'something', 'NO_RESULT')])
+def test_every_site_is_opened_through_one_door(monkeypatch, tmp_path, code, said, want):
+    cli = tmp_path / 'verda-parsel'
+    assert bridge.open_site('says', cli=cli) == 'NO_LOGIN_APP'
+    (tmp_path / 'tkgm-ac').touch()
+    run = Mock(return_value=Mock(returncode=code, stderr=said))
+    monkeypatch.setattr(bridge.subprocess, 'run', run)
+    assert bridge.open_site('says', cli=cli) == want and run.call_args.args[0][1:] == ['says']
+
+
+# ---- the road check with fewer questions, on a small made-up cadastre: 28 m wide parcels side by side, a road under them ---------------------
+
+def cadastre(road=True):
+    """Parcel 101/5 between two neighbours; under it a 10 m strip without a number (the road) and 102/1 across it, or 101/9 touching it."""
+    step, x0, y0 = 0.0004, 28.0, 37.0
+    box = lambda x, y, w, h: [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+    below = box(x0 - step, y0 - 0.0011, 3 * step, 0.001) if road else box(x0 - step, y0 - 0.001, 3 * step, 0.001)
+    parcels = {('101', '4'): box(x0 - step, y0, step, step), ('101', '5'): box(x0, y0, step, step), ('101', '6'): box(x0 + step, y0, step, step),
+               ('101', '7'): box(x0 - step, y0 + step, 3 * step, step), ('102', '1'): below}
+    def answer(url):
+        import urllib.error
+        lat, lon = map(float, url.rstrip('/').split('/')[-2:])
+        for (ada, parsel), ring in parcels.items():
+            (left, bottom), (right, top) = ring[0], ring[2]
+            if left <= lon <= right and bottom <= lat <= top:
+                return {'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
+                        'properties': {'adaNo': ada, 'parselNo': parsel, 'mahalleId': 4, 'nitelik': 'Zeytinlik'}}
+        raise urllib.error.HTTPError(url, 404, 'Not Found', None, None)
+    return {'parcel_key': '101/5', 'neighborhood_id': 4, 'ring': parcels['101', '5']}, answer
+
+
+@pytest.mark.parametrize('road,verdict', [(True, 'corridor_candidate'), (False, 'all_edges_numbered_neighbors')])
+def test_a_known_neighbour_is_not_asked_about_again_and_the_verdict_stays(road, verdict):
+    from verda.agency import corridor
+    subject, answer = cadastre(road)
+    asked = []
+    count = lambda url: asked.append(url) or answer(url)
+    full = corridor.analyse(subject, fetch=count, sleep=lambda s: None)
+    many, asked[:] = len(asked), []
+    short = corridor.frontage(subject, count)
+    assert full['verdict'] == short['verdict'] == verdict and short['requests'] == len(asked) < many
+    if not road:
+        assert len(asked) == 4                                                              # four neighbours, four questions
+
+
+def test_a_parcel_with_too_many_neighbours_stays_unknown_instead_of_running_on():
+    from verda.agency import corridor
+    subject, answer = cadastre(road=False)
+    found = corridor.frontage(subject, answer, cap=2)
+    assert found['verdict'] == 'inconclusive' and found['requests'] == 2

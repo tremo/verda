@@ -13,7 +13,9 @@ A block (TKGM or Open-Meteo saying slow down) stops the step; nothing is tried a
 """
 import contextlib
 import fcntl
+import hashlib
 import json
+import os
 import re
 import time
 import urllib.error
@@ -392,20 +394,58 @@ def parcel_ring(land, fetch=None, sleep=time.sleep):
     return checked['geometry'].get('ring')
 
 
-def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, limit=None, order=None, lease=None):
+class RoadQuestions:
+    """TKGM's point answers for the road check, at a pace it accepts. On 26-28 Dec 2026 TKGM refused three times after 120 to 182 questions within
+    about three hours, stayed closed for 10 to 24 hours, and a new IP address did not open it once. So: at most A_DAY questions in 24 hours, GAP seconds
+    apart. Every answer is kept in a file for a week, so a parcel left half-way goes on the next day instead of starting again; the files' own
+    times are the count, and they include what the slow runner asked, which keeps its answers in the same place."""
+    A_DAY, GAP, KEEP = 90, 60, 7 * 86400
+
+    def __init__(self, ask, *, folder=Path('.local/road55-cache'), lease=contextlib.nullcontext, sleep=time.sleep, now=time.time):
+        self.ask, self.folder, self.lease, self.sleep, self.now = ask, Path(folder), lease, sleep, now
+
+    def asked_at(self):
+        return sorted(t for t in (f.stat().st_mtime for f in self.folder.glob('*')) if self.now() - t < 86400)
+
+    def __call__(self, url):
+        file = self.folder / hashlib.sha256(url.encode()).hexdigest()
+        if file.exists() and self.now() - file.stat().st_mtime < self.KEEP:
+            answer = json.loads(file.read_text())
+        else:
+            times = self.asked_at()
+            if len(times) >= self.A_DAY:
+                raise ResourceBlocked('tkgm_day_full')
+            if times:
+                self.sleep(max(0, times[-1] + self.GAP - self.now()))
+            with self.lease():                       # one question at a time: between two of ours Datça's tools can have their turn
+                try:
+                    answer = self.ask(url)
+                except urllib.error.HTTPError as error:
+                    if error.code != 404:
+                        raise
+                    answer = None                    # no numbered parcel there
+            self.folder.mkdir(exist_ok=True)
+            file.write_text(json.dumps(answer))
+            os.utime(file, (self.now(),) * 2)
+        if answer is None:
+            raise urllib.error.HTTPError(url, 404, 'Not Found', None, None)
+        return answer
+
+
+def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, limit=None, order=None, lease=None, login=False):
     """Cadastral road frontage for every parcel with an outline that has not been checked. A parcel whose every edge touches a numbered
     neighbour has no road frontage on the cadastre (the owner checked this verdict on the map, Oct 2026); a gap with a parcel across it or
-    a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block stops the run."""
+    a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block, or the end of the day's questions, stops the run."""
     from verda.agency import corridor, regions
     from verda.agency.parcel_bridge import RegionFetcher
     db = db or regions.region_db()
-    browser = RegionFetcher() if analyse is None else None
-    analyse = analyse or (lambda subject: corridor.analyse(subject, fetch=browser, delay=5.0, first_candidate=True))
+    browser = RegionFetcher(login=login) if analyse is None else None
+    ask = RoadQuestions(browser, lease=lease or contextlib.nullcontext) if browser is not None else None
+    analyse = analyse or (lambda subject: corridor.frontage(subject, ask))
     rows = db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
-    if order:                                     # best-ranked first, so a daily cap spends its requests where they matter
+    if order:                                     # best-ranked first, so the day's questions go where they matter
         place = {listing_id: i for i, listing_id in enumerate(order)}
         rows = sorted(rows, key=lambda r: place.get(r['listing_id'], len(place)))
-    lease = lease or contextlib.nullcontext
     done, stopped = 0, None
     try:
         for row in rows:
@@ -416,26 +456,26 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
             if limit is not None and done >= limit:
                 break
             try:
-                with lease():
-                    if not land.get('ring'):
-                        land['ring'] = ring(land, fetch=browser) if browser is not None else ring(land)
-                        if not land['ring']:
-                            land.pop('ring')
-                            continue
-                    key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
-                    subject = {'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']}
-                    if land.get('parts'):
-                        subject['parcel_keys'] = [part['parcel_key'] for part in land['parts']]
-                    found = analyse(subject)
-                    if found.get('stopped'):
-                        stopped = found['stopped']
-                        break
+                if not land.get('ring'):
+                    land['ring'] = ring(land, fetch=browser) if browser is not None else ring(land)
+                    if not land['ring']:
+                        continue
+                key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
+                subject = {'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']}
+                if land.get('parts'):
+                    subject['parcel_keys'] = [part['parcel_key'] for part in land['parts']]
+                found = analyse(subject)
+                if found.get('stopped'):
+                    stopped = found['stopped']
+                    break
             except (ResourceBlocked, SourceBusy, TransientToolError) as blocked:
                 stopped = str(blocked)
                 break
-            land['road'] = {'checked_at': now(), 'verdict': found['verdict'], 'requests': found.get('requests'),
-                            **({'corridor': found['corridor']} if found.get('corridor') else {})}
-            db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+            said = {'checked_at': now(), 'verdict': found['verdict'], 'requests': found.get('requests'), **({'corridor': found['corridor']} if found.get('corridor') else {})}
+            # hours can pass over one parcel: only this answer is written, and only while the listing still has the parcel it speaks about
+            db.execute("""UPDATE region_listings SET land=json_set(land, '$.ring', json(?), '$.road', json(?)) WHERE region=? AND listing_id=?
+                          AND json_extract(land, '$.parcel_url')=?""",
+                       (json.dumps(land['ring']), json.dumps(said, ensure_ascii=False), region_key, row['listing_id'], land['parcel_url']))
             db.commit()
             done += 1
     finally:
@@ -601,13 +641,13 @@ def score(row, spec, crit, climate, median_m2):
     c = crit['land']
     _part(parts, 'land', 'area_donum', c['area_donum'], ramp(area / DONUM if area else None, c['area_donum']['full'], c['area_donum']['zero']),
           round(area / DONUM, 1) if area else None, None if land.get('official_area_m2') and not share_note else 'ilandaki alan')
-    _part(parts, 'land', 'slope_pct', c['slope_pct'], ramp(terrain.get('slope_pct'), c['slope_pct']['full'], c['slope_pct']['zero']), terrain.get('slope_pct'))
     elevation = terrain.get('elevation_m')
     band, soft = spec.get('elevation_m'), spec.get('elevation_soft_m')
     share = None
     if elevation is not None and band:
         share = 1.0 if band[0] <= elevation <= band[1] else 0.5 if soft and soft[0] <= elevation <= soft[1] else 0.0
     _part(parts, 'land', 'elevation', c['elevation'], share, elevation, f'{band[0]}-{band[1]} m' if band else None)
+    info.append({'key': 'slope_pct', 'label': 'eğim %', 'value': terrain.get('slope_pct')})       # shown, no points: the grove is planned for robots
     info.append({'key': 'aspect', 'label': 'bakı', 'value': terrain.get('faces') or ('düz' if terrain else None)})
     road_check = land.get('road') or {}
     claim = (land.get('said') or {}).get('road') or {}
@@ -870,13 +910,22 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
 
 
 def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, nearby_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
-          read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None):
+          read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None, later=False):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
-    ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. -> summary dict."""
-    from verda.agency import regions
-    from verda.agency import says
+    ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. A step that fails is named in the
+    report and the round goes on. `later`: the second part of a round, once the Mac is open (commands.region_daily). -> summary dict."""
+    from verda.agency import nearby, regions, says, trees
+    from verda.agency.parcel_bridge import RegionFetcher
     own = channel_blocked(blocks)
-    out = {'region': region_key, 'at': now(), 'skipped': {}}
+    out = {'region': region_key, 'at': now(), 'skipped': {}, **({'later': True} if later else {})}
+    def attempt(name, step, empty):
+        try:
+            return step()
+        except (ResourceBlocked, SourceBusy) as blocked:
+            return {**empty, 'stopped': str(blocked)}
+        except Exception as error:                   # one source's bad day never costs the ranking and the report
+            out.setdefault('failed', {})[name] = f'{type(error).__name__}: {str(error)[:80]}'
+            return dict(empty)
     def free(resource):
         why = (own.get(resource) or {}).get('reason') and 'channel_stop:' + own[resource]['reason'] or source_state(store, resource)
         if why:
@@ -906,67 +955,83 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
         if reason and reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
             own[resource] = {"reason": reason}  # skip subsequent steps in this round too
-    if free('sahibinden'):
-        result = (scan or (lambda: regions.scan(store, region_key)))()
+    if not later and free('sahibinden'):
+        result = attempt('scan', scan or (lambda: regions.scan(store, region_key)), {})
         out['scan'] = {k: result.get(k) for k in ('details_read', 'details_wanted', 'gone', 'stopped')}
     lease = tkgm_lease(store)
     # Parcels by number come from the national platform first (parcel_bridge), so they go on while TKGM itself is stopped; the road check cannot.
-    from verda.agency.parcel_bridge import RegionFetcher
     # While the slow road runner is at work TKGM is left to it: this round asks the platform only, and the runner takes what stays open.
     slow = slow_road_run(Path(blocks).parent / 'road55.lock')
     open_ = free('tkgm') and not slow
     source = RegionFetcher(tkgm=open_, login=True)
     hold = lease if open_ else contextlib.nullcontext
-    try:
+    def held(step):
         with hold():
-            result = tkgm_run(enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH, fetch=source)))
-    except SourceBusy as busy:
-        result = {'enriched': 0, 'stopped': str(busy)}
+            return tkgm_run(step)
+    result = attempt('enrich', lambda: held(enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH, fetch=source))), {'enriched': 0})
     out['enrich'] = result
     stop('tkgm', result.get('stopped'))
     if free('tkgm') or not result.get('stopped'):
-        try:
-            with hold():
-                out['outlines'] = tkgm_run(outlines_ or (lambda: outlines(region_key, ring=lambda land: parcel_ring(land, fetch=source))))
-        except SourceBusy as busy:
-            out['outlines'] = {'fetched': 0, 'stopped': str(busy)}
+        out['outlines'] = attempt('outlines', lambda: held(outlines_ or (lambda: outlines(region_key, ring=lambda land: parcel_ring(land, fetch=source)))), {'fetched': 0})
         stop('tkgm', out['outlines'].get('stopped'))
-    out['parcel_source'] = {**source.asked, 'platform_down': source.platform_down, 'platform_login': source.login_status}
-    if free('says'):
-        try:
-            out['sit'] = {'checked': (sit or (lambda: says.region_check(region_key)))()['checked']}
-        except ResourceBlocked as blocked:
-            out['sit'] = {'stopped': str(blocked)}
-            stop('says', str(blocked))
-    out['read'] = (read or (lambda: read_texts(region_key, limit=read_cap)))()
+    out['parcel_source'] = {**source.asked, 'platform_down': source.platform_down, 'platform_login': source.login_status, 'tkgm_login': source.tkgm_login}
+    # The sit check runs every round: from the live layer when the ministry's map can be opened, else from the last copy (says.py). It comes right
+    # after the parcels because a login made for them has just opened e-Devlet.
+    closed = None if free('says') else out['skipped']['says']
+    out['sit'] = attempt('sit', sit or (lambda: says.region_check(region_key, closed=closed, also=says.layer_path(store))), {'checked': 0})
+    out['sit'].pop('in_area', None)
+    stop('says', out['sit'].get('stopped'))
+    out['read'] = attempt('read', read or (lambda: read_texts(region_key, limit=read_cap)), {})
     if free('esri'):                                 # crowns counted from the air for each new parcel (owner, 14 Dec 2026): information, no points
-        from verda.agency import trees
-        try:
-            out['trees'] = (trees_ or (lambda: trees.run(region_key, store, db=regions.region_db(store.path))))()
-        except Exception as error:                   # the count never stops a round
-            out['trees'] = {'counted': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
+        out['trees'] = attempt('trees', trees_ or (lambda: trees.run(region_key, store, db=regions.region_db(store.path))), {'counted': 0})
         stop('esri', out['trees'].get('stopped'))
     if free('overpass'):                             # quarries and turbines near each NEW parcel (owner, 14 Dec 2026): warnings
-        from verda.agency import nearby
-        try:
-            out['nearby'] = (nearby_ or (lambda: nearby.run(region_key, store, db=regions.region_db(store.path))))()
-        except Exception as error:
-            out['nearby'] = {'checked': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
+        out['nearby'] = attempt('nearby', nearby_ or (lambda: nearby.run(region_key, store, db=regions.region_db(store.path))), {'checked': 0})
         stop('overpass', out['nearby'].get('stopped'))
-    rows, _ = (rank_ or (lambda: rank(region_key)))()
+    ranked = lambda: attempt('rank', lambda: {'rows': (rank_ or (lambda: rank(region_key)))()[0]}, {'rows': []})['rows']
+    rows = ranked()
     if slow:                                         # two at once would double TKGM's pace
         out['skipped']['road'] = 'slow_road_run'
     elif free('tkgm') and road_cap != 0:
         order = [r['listing_id'] for r in rows]
-        result = tkgm_run(lambda: (road_ or (lambda o: road(region_key, limit=road_cap, order=o, lease=lease)))(order))
+        result = attempt('road', lambda: tkgm_run(lambda: (road_ or (lambda o: road(region_key, limit=road_cap, order=o, lease=lease, login=True)))(order)), {'checked': 0})
         out['road'] = result
         stop('tkgm', result.get('stopped'))
         if result.get('checked'):
-            rows, _ = (rank_ or (lambda: rank(region_key)))()
+            rows = ranked()
     out['top'] = [line(i, r) for i, r in enumerate(rows[:10], 1)]
     if report:
         write_report(out, path=report)
     return out
+
+
+# ---- what only a signed-in Mac can finish (28 Dec 2026): at 03:30 the Mac is locked and no login is possible -----------------------------------
+
+IDLE_SECONDS, OPEN_SECONDS = 60, 1800
+
+
+def waits_for_login(out):
+    """Did the locked Mac keep this round from a parcel, a new sit layer or a road check? The rest of such a round is done once the Mac is open."""
+    source, enriched = out.get('parcel_source') or {}, out.get('enrich') or {}
+    parcels = 'mac_locked' in (source.get('platform_login'), source.get('tkgm_login')) and (enriched.get('waiting') or (out.get('outlines') or {}).get('stopped'))
+    road_waits = (out.get('road') or {}).get('stopped') == 'tkgm_login_required'
+    return bool(parcels or road_waits or 'mac_locked' in str((out.get('sit') or {}).get('why')))
+
+
+def wait_until_open(*, hours=18, locked=None, idle=None, sleep=time.sleep, now=time.time):
+    """Waits until the Mac is unlocked and nobody has typed for a minute (the login app brings Chrome to the front), or it has been in use for half an
+    hour. -> False when that did not happen before the next night's round."""
+    from verda.agency import login
+    locked, idle, end, since = locked or login.screen_locked, idle or login.idle_seconds, now() + hours * 3600, None
+    while now() < end:
+        if locked():
+            since = None
+        else:
+            since = since or now()
+            if idle() >= IDLE_SECONDS or now() - since >= OPEN_SECONDS:
+                return True
+        sleep(15)
+    return False
 
 
 def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
@@ -992,11 +1057,33 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
 
 
 SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
+STEP_WORDS = {'scan': 'ilan taraması', 'enrich': 'yeni parseller', 'outlines': 'parsel sınırları', 'sit': 'sit kontrolü', 'read': 'ilan metinleri', 'trees': 'ağaç sayımı',
+              'nearby': 'ocak ve türbin kontrolü', 'rank': 'puanlama', 'road': 'yol kontrolü'}
+SIT_WORDS = {'says_password_wanted': 'e-Devlet oturumu kapalıydı', 'says_consent_wanted': 'e-Devlet bilgi paylaşım onayı istiyor, kararı senin',
+             'says_key_refused': 'Bakanlık oturumu kabul etmedi', 'says_sign_in_timeout': 'giriş sayfası açılmadı', 'says_browser_unavailable': 'Chrome’a ulaşılamadı',
+             'says_browser_failed': 'Chrome cevap vermedi', 'says_layer_cut_short': 'harita eksik indi', 'says_http_403': 'Bakanlık erişimi reddetti', 'says_http_429': 'Bakanlık yavaşlamamızı istedi'}
+
+
+def sit_text(sit):
+    """What the sit check did, with the day of the map it used and, when that is not today's, why it could not be renewed."""
+    if not sit.get('checked') and not sit.get('as_of'):
+        return 'Sit kontrolü yapılamadı' + (f": {sit_reason(sit['stopped'])}" if sit.get('stopped') else '')
+    day = f", harita {time.strftime('%d.%m.%Y', time.localtime(sit['as_of']))} tarihli" if sit.get('as_of') else ''
+    return f"Sit kontrolü: {sit['checked']} parsel{day}" + (f" (yenilenemedi: {sit_reason(sit['why'])})" if sit.get('why') else '')
+
+
+def sit_reason(why):
+    from verda.agency.parcel_bridge import login_words
+    why = re.sub('^(channel_stop|halted|incident):', '', str(why))
+    first, _, login = why.partition(':')
+    return SIT_WORDS.get(first, why) + (f'; {login_words(login)}' if login and first.endswith('_wanted') else '')
 
 
 def report_text(out):
     """The round in a few lines for the owner, then the ten best with their links."""
-    lines = [f"Zeytinlik turu ({regions_label(out['region'])}), {time.strftime('%d.%m %H:%M', time.localtime(out['at']))}"]
+    from verda.agency.parcel_bridge import login_words
+    waits = waits_for_login(out) and not out.get('later')
+    lines = [f"Zeytinlik turu ({regions_label(out['region'])}), {time.strftime('%d.%m %H:%M', time.localtime(out['at']))}" + (' · Mac açılınca yapılan kısım' if out.get('later') else '')]
     scan = out.get('scan') or {}
     if scan:
         lines.append(f"Yeni/değişen ilan detayı: {scan.get('details_read') or 0}" + (f", kalkan ilan: {scan['gone']}" if scan.get('gone') else '')
@@ -1004,8 +1091,11 @@ def report_text(out):
     near = (out.get('nearby') or {}).get('near_quarry') or []
     if near:
         lines.append(f"2 km içinde açık ocak/maden olan parsel: {len(near)}")
-    if out.get('enrich', {}).get('enriched'):
-        lines.append(f"Yeni parsel: {out['enrich']['enriched']}")
+    parcels = out.get('enrich') or {}
+    if parcels.get('enriched') or parcels.get('waiting'):
+        lines.append(f"Yeni parsel: {parcels.get('enriched') or 0}" + (f", bekleyen: {parcels['waiting']}" if parcels.get('waiting') else ''))
+    if out.get('sit'):
+        lines.append(sit_text(out['sit']))
     said = out.get('read') or {}
     if said.get('read'):
         lines.append(f"Okunan ilan metni: {said['read']}")
@@ -1013,20 +1103,25 @@ def report_text(out):
         lines.append(f"Uydudan ağaç sayılan parsel: {out['trees']['counted']}")
     road_ = out.get('road') or {}
     if road_:
-        lines.append(f"Yol taraması: {road_.get('checked') or 0} parsel" + (f" (durdu: {road_['stopped']})" if road_.get('stopped') else ''))
+        why = {'tkgm_login_required': 'TKGM oturumu kapalıydı', 'tkgm_day_full': 'bugünkü TKGM soruları bitti, yarın kaldığı yerden sürer'}
+        lines.append(f"Yol kontrolü: {road_.get('checked') or 0} parsel" + (f" ({why.get(road_['stopped'], 'durdu: ' + road_['stopped'])})" if road_.get('stopped') else ''))
     source = out.get('parcel_source') or {}
     if source.get('ucbp'):
-        lines.append(f"Ulusal platformdan alınan parsel yanıtı: {source['ucbp']}")
+        lines.append(f"ucbp.tucbs.gov.tr portalından alınan parsel yanıtı: {source['ucbp']}")
     if source.get('platform_down') == 'UCBP_LOGIN':
-        why = {'mac_locked': 'Mac kilitli olduğu için otomatik giriş yapılamadı', 'daily_limit': 'günlük giriş hakkı dolmuştu',
-               'too_soon': 'az önce başka bir giriş denenmişti'}.get(source.get('platform_login'), f"otomatik giriş olmadı ({source.get('platform_login') or 'denenmedi'})")
-        lines.append(f"Ulusal platform oturumu kapalıydı, {why}; Chrome'da ucbp.tucbs.gov.tr adresine bir kez girmen gerek")
+        lines.append(f"Parsel portalında (ucbp.tucbs.gov.tr) oturum kapalıydı, {login_words(source.get('platform_login'))}; "
+                     + ("Mac'i açınca kendiliğinden girip kalanı tamamlayacak" if waits else "Chrome'da o adrese bir kez girmen gerek"))
     elif source.get('platform_down'):
-        lines.append(f"Ulusal platform yanıt vermedi ({source['platform_down']})")
+        lines.append(f"Parsel portalı (ucbp.tucbs.gov.tr) yanıt vermedi ({source['platform_down']})")
     for resource, why in (out.get('skipped') or {}).items():
         word = SKIP_WORDS.get(resource, resource)
-        lines.append(f"{word} kullanılmadı: kanal durdurdu ({why.split(':', 1)[1]}); devam için senin onayın gerek" if why.startswith('channel_stop:')
-                     else f"{word} kullanılmadı: Datça tarafında durmuş ({why})")
+        if why == 'slow_road_run':
+            lines.append('Yol kontrolü: ayrı çalışan yavaş tarama sürdürüyor')
+        else:
+            lines.append(f"{word} kullanılmadı: kanal durdurdu ({why.split(':', 1)[1]}); devam için senin onayın gerek" if why.startswith('channel_stop:')
+                         else f"{word} kullanılmadı: Datça tarafında durmuş ({why})")
+    for step, error in (out.get('failed') or {}).items():
+        lines.append(f"Hata, {STEP_WORDS.get(step, step)} adımı yapılamadı ({error}); turun kalanı tamamlandı")
     lines.append('')
     lines += out.get('top') or ['Sıralamada ilan yok.']
     return '\n'.join(lines)

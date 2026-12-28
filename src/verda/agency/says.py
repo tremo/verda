@@ -1,23 +1,32 @@
 """Official natural-sit check: the parcel's TKGM outline against the ministry's sit layer (SAYS, layer tabiatvarlik:VatandasSitAlani).
 
 The same method the old system used (full-polygon overlay), done again here so the result is a v2 observation with its own provenance.
-One request fetches the whole region's layer (58 areas); it is kept for a day. Read-only; the tool never decides anything: a rule turns
-the numbers into a natural-sit value (facts.extract) and the rule engine does the rest.
+One request fetches a whole region's layer and the copy is kept. Read-only; the tool never decides anything: a rule turns the numbers into a
+natural-sit value (facts.extract) and the rule engine does the rest.
+
+The layer answers only a signed-in citizen, and a citizen signs in through e-Devlet. Verda reads it from a background tab of its own in the
+owner's Chrome, with the sign-in found there. When that has run out (it lasts three hours) the tab presses the ministry's own two buttons,
+"Vatandaş Girişi" and "e-Devlet ile Giriş"; with an open e-Devlet session that is all it takes. When e-Devlet wants the password, the owner's
+login app (tkgm-giris) may be asked, and its own limits decide. No password, code or key passes through this file. While the door stays closed
+the last copy answers, with its date: sit areas change by ministry decision, rarely.
 """
+import functools
 import hashlib
 import json
+import os
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
-from verda.agency.registry import ResourceBlocked
+from verda.agency.registry import ResourceBlocked, TransientToolError
 
+HOME = 'https://says.csb.gov.tr'
 LAYER_URL = 'https://tvksaysgis.csb.gov.tr/geoserver/tabiatvarlik/ows'
 LAYER = 'tabiatvarlik:VatandasSitAlani'
 BBOX = '27.20,36.55,28.00,37.00'                     # the Datça-Marmaris peninsulas
-CACHE_SECONDS = 86400
+CACHE_SECONDS = 86400                                # a copy older than a day is renewed when the sign-in is open
+RENEW_SECONDS = 7 * 86400                            # one older than a week is worth one of the login app's three logins a day
+REST = 3600                                          # seconds a closed sign-in is left alone within one process
 COUNTS_FROM = 0.05                                   # less than 5 % of the parcel inside a sit area is a boundary case, not a sit
 DEGREES = {'1': 'first', '2': 'second', '3': 'third'}
 # The zones of the 2012 natural-sit regulation that newer decisions use instead of degrees (e.g. Bafa, 3 Sep 2026). The owner has not studied
@@ -25,252 +34,174 @@ DEGREES = {'1': 'first', '2': 'second', '3': 'third'}
 ZONES = ('kesin korunacak hassas alan', 'nitelikli doğal koruma alanı', 'sürdürülebilir koruma ve kontrollü kullanım alanı')
 
 
-BLOCKING_CODES = {401, 403, 429}          # the ministry's server asks for a login (401, since about 23 Oct 2026) or says slow down: the source stops, nothing is tried around it
-
-# Since about 23 Oct 2026 the layer answers only a signed-in user. Verda signs in the way the ministry's own page does: its login service
-# (Keycloak realm CSB) with the owner's own CSB account, username and password, never e-Devlet. The owner writes both into ENV_FILE
-# (outside the repository); this code reads them and sends them only to the login form on LOGIN_HOST. Any screen other than the plain
-# username/password form (a code, a captcha, a changed form) is a stop for the owner, never something to get around.
-ENV_FILE = Path('.local/says.env')                   # SAYS_USERNAME=…  SAYS_PASSWORD=…   (the owner fills it in; chmod 600)
-TOKEN_FILE = Path('.local/says-session.json')        # the signed-in session, kept until it runs out, so a login is not made per request
-LOGIN_HOST = 'giris.csb.gov.tr'
-AUTH_URL = f'https://{LOGIN_HOST}/auth/realms/CSB/protocol/openid-connect/auth'
-CLIENT_ID = 'says-prod-af61807f-55c9-4518-8e83-d7c15b626b46'      # the ministry's own SAYS web client
-REDIRECT = 'https://says.csb.gov.tr/'
-EXCHANGE_URL = 'https://saysapi.csb.gov.tr/api/Account/KeycloakLogin'
-BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
-LOGIN_STOPS = ('captcha', 'otp', 'totp', 'doğrulama kodu', 'güvenlik kodu', 'one-time code', 'kc-otp')
+class SignInNeeded(TransientToolError):
+    """The sit map wants a sign-in that could not be done unattended. Not a stop of the source: the last copy answers meanwhile."""
 
 
-class LoginStopped(ResourceBlocked):
-    """The login could not be done unattended. The reason names what the owner has to do."""
+# What the tab shows. Only this one word leaves the page, never the key.
+STATE = """(() => {
+  const seen = e => !!e && e.getClientRects().length > 0, one = s => document.querySelector(s);
+  if (location.origin === 'https://says.csb.gov.tr') {
+    let left = 0;
+    try { left = JSON.parse(atob(localStorage.getItem('JWTKeycloakToken').split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp - Date.now() / 1000; } catch (e) {}
+    return left > 120 ? 'open' : seen(one('button.btn-vatandas')) ? 'home' : 'wait';
+  }
+  if (location.origin === 'https://girisv2.csb.gov.tr') return seen(one('a#social-edevlet')) ? 'ministry' : 'wait';
+  if (location.origin === 'https://giris.turkiye.gov.tr') return seen(one('#egpField')) ? 'password' : one('[name=fromAllowScopePage]') ? 'consent' : 'wait';
+  return 'wait';
+})()"""
+PRESS = {'home': 'button.btn-vatandas', 'ministry': 'a#social-edevlet'}        # the ministry's own two buttons; nothing is ever typed
 
 
-def credentials(env_file=None):
-    """(username, password) from the owner's file, or None when it is missing or incomplete."""
-    path = Path(env_file or ENV_FILE)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError:
-        return None
-    values = {}
-    for line in lines:
-        key, sep, value = line.partition('=')
-        if sep and not line.lstrip().startswith('#'):
-            values[key.strip()] = value.strip().strip('"').strip("'")
-    user, password = values.get('SAYS_USERNAME'), values.get('SAYS_PASSWORD')
-    return (user, password) if user and password else None
+class Page:
+    """A background tab of Verda's own in the owner's Chrome, closed at the end. The owner's tabs are not touched."""
+    cdp = target = session = None
 
-
-class _KeepRedirect(urllib.request.HTTPRedirectHandler):
-    """Hands back the redirect to the SAYS page instead of following it: the session is in its fragment."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if newurl.startswith(REDIRECT):
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def _opener():
-    import http.cookiejar
-    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _KeepRedirect())
-
-
-def _form_action(page):
-    import html
-    import re
-    match = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', page) or re.search(r'<form[^>]*action="([^"]+)"', page)
-    if not match:
-        return None
-    action = html.unescape(match.group(1))
-    target = urllib.parse.urlparse(action)
-    return action if target.scheme == 'https' and target.hostname == LOGIN_HOST else None
-
-
-def _stopped_page(page):
-    text = page.lower()
-    return next((word for word in LOGIN_STOPS if word in text), None)
-
-
-def login(env_file=None, now=None, opener=None):
-    """Signs in with the owner's CSB account; -> {'access_token', 'expires_at'}. Raises LoginStopped with a reason the owner can act on."""
-    import secrets
-    now = time.time() if now is None else now
-    pair = credentials(env_file)
-    if pair is None:
-        raise LoginStopped('says_login_not_configured')
-    opener = opener or _opener()
-    query = urllib.parse.urlencode({'client_id': CLIENT_ID, 'redirect_uri': REDIRECT, 'state': secrets.token_hex(16), 'response_mode': 'fragment',
-                                    'response_type': 'id_token token', 'scope': 'openid', 'nonce': secrets.token_hex(16)})
-    headers = {'User-Agent': BROWSER_UA, 'Accept-Language': 'tr-TR,tr;q=0.9'}
-    with opener.open(urllib.request.Request(f'{AUTH_URL}?{query}', headers=headers), timeout=30) as response:
-        page = response.read().decode('utf-8', 'replace')
-    action = _form_action(page)
-    if action is None or 'name="password"' not in page or _stopped_page(page):
-        raise LoginStopped('says_login_form_changed')
-    body = urllib.parse.urlencode({'username': pair[0], 'password': pair[1], 'credentialId': ''}).encode()
-    request = urllib.request.Request(action, data=body, headers={**headers, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': 'null'})
-    try:
-        with opener.open(request, timeout=30) as response:
-            page = response.read().decode('utf-8', 'replace')
-            location = None
-    except urllib.error.HTTPError as error:
-        if error.code not in (301, 302, 303, 307, 308):
-            if error.code == 429:
-                raise LoginStopped('says_http_429') from None
-            raise LoginStopped(f'says_login_http_{error.code}') from None
-        location, page = error.headers.get('Location') or '', ''
-    if not location:
-        stop = _stopped_page(page)
-        if stop:
-            raise LoginStopped('says_login_needs_person')            # a code or a captcha: only the owner can pass it
-        raise LoginStopped('says_login_rejected')                     # the form came back: wrong username or password, or a locked account
-    fragment = urllib.parse.parse_qs(urllib.parse.urlparse(location).fragment)
-    token = (fragment.get('access_token') or [None])[0]
-    if not token:
-        raise LoginStopped('says_login_rejected')
-    # The ministry's page then trades the login for SAYS's own key (api/Account/KeycloakLogin); the layer and the API accept only that one.
-    exchange = urllib.request.Request(EXCHANGE_URL, data=json.dumps({'token': token}).encode(),
-                                      headers={**headers, 'Content-Type': 'application/json', 'Accept': 'application/json', 'Origin': 'https://says.csb.gov.tr', 'Referer': REDIRECT})
-    try:
-        with opener.open(exchange, timeout=30) as response:
-            answer = json.loads(response.read() or b'{}')
-    except urllib.error.HTTPError as error:
-        raise LoginStopped(f'says_http_{error.code}' if error.code == 429 else f'says_exchange_http_{error.code}') from None
-    except ValueError:
-        raise LoginStopped('says_exchange_unreadable') from None
-    key = answer.get('data') if isinstance(answer, dict) and not answer.get('hasError') else None
-    if not isinstance(key, str) or not key:
-        raise LoginStopped('says_exchange_refused')
-    return {'access_token': key, 'expires_at': _expiry(key, now)}
-
-
-def _expiry(jwt, now):
-    """The key's own expiry less a margin; 10 minutes when it cannot be read."""
-    import base64
-    try:
-        part = jwt.split('.')[1]
-        claims = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
-        return float(claims['exp']) - 60
-    except (IndexError, KeyError, TypeError, ValueError):
-        return now + 600
-
-
-def _save_session(session, token_file):
-    import os
-    path = Path(token_file)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w') as handle:
-        json.dump(session, handle)
-
-
-def session(env_file=None, token_file=None, now=None, fresh=False, sign_in=None):
-    """The current sign-in: the saved one while it lasts, else a new login (saved for the next calls). None when no account is configured."""
-    now = time.time() if now is None else now
-    token_file = Path(token_file or TOKEN_FILE)
-    if not fresh:
+    def __enter__(self):
+        os.environ.setdefault('BU_NAME', 'verda')
         try:
-            saved = json.loads(token_file.read_text())
-            if saved.get('access_token') and saved.get('expires_at', 0) > now:
-                return saved
-        except (OSError, ValueError):
-            pass
-    if credentials(env_file) is None:
-        return None
-    made = (sign_in or login)(env_file, now)
-    _save_session(made, token_file)
-    return made
+            from browser_harness.admin import ensure_daemon
+            from browser_harness.helpers import cdp
+            from verda.agency.jev import register_tab
+            ensure_daemon()
+            self.cdp = cdp
+            self.target = cdp('Target.createTarget', url=HOME + '/', background=True)['targetId']
+            register_tab(self.target)                # closed later by the browser worker if this process dies first
+            self.session = cdp('Target.attachToTarget', targetId=self.target, flatten=True)['sessionId']
+        except Exception as error:
+            self.__exit__()
+            raise TransientToolError(f'says_browser_unavailable:{type(error).__name__}') from None
+        return self
 
+    def __exit__(self, *_):
+        if self.target:
+            try:
+                self.cdp('Target.closeTarget', targetId=self.target, _response_timeout=5)
+            except Exception:
+                pass
 
-def _plain_get(url, timeout=60, token=None):
-    headers = {'User-Agent': 'verda/2 (read-only sit overlay)'}
-    if token:
-        headers.update({'Authorization': f'Bearer {token}', 'User-Agent': BROWSER_UA, 'Origin': 'https://says.csb.gov.tr', 'Referer': REDIRECT})
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
-        return response.read()
+    def js(self, expression, timeout=10):
+        answer = self.cdp('Runtime.evaluate', session_id=self.session, expression=expression, awaitPromise=True, returnByValue=True, _response_timeout=timeout)
+        return (answer.get('result') or {}).get('value')
 
-
-def browser_fetch(url, timeout=60):
-    """Fetch a SAYS GeoServer URL from the user's already-signed-in `says.csb.gov.tr/citizen` Chrome tab via browser_harness.
-
-    Never reads, prints, or stores tokens outside the browser and never automates e-Devlet sign-in.
-    Returns response bytes on HTTP 200, None when no signed-in `/citizen` tab is open, or raises `ResourceBlocked` on 401/403/429.
-    """
-    import os
-    os.environ.setdefault('BU_NAME', 'verda')
-    try:
-        from browser_harness.admin import ensure_daemon
-        from browser_harness.helpers import cdp
-        ensure_daemon()
-        targets = cdp('Target.getTargets').get('targetInfos') or []
-    except Exception:
-        return None
-    tabs = [t for t in targets if t.get('type') == 'page' and 'says.csb.gov.tr/citizen' in (t.get('url') or '')]
-    if not tabs:
-        return None
-    sid = cdp('Target.attachToTarget', targetId=tabs[0]['targetId'], flatten=True)['sessionId']
-    try:
-        js = f"""(async () => {{
-          const tok = localStorage.getItem('JWTKeycloakToken');
-          if (!tok) return JSON.stringify({{status: 0, no_token: true}});
-          const r = await fetch({json.dumps(url)}, {{
-            headers: {{'Authorization': 'Bearer ' + tok, 'Accept': 'application/json'}}
-          }});
-          const text = r.ok ? await r.text() : '';
-          return JSON.stringify({{status: r.status, text}});
-        }})()"""
-        res = cdp('Runtime.evaluate', session_id=sid, expression=js, awaitPromise=True, returnByValue=True, _response_timeout=timeout)
-        val = json.loads((res.get('result') or {}).get('value') or '{}')
-    finally:
+    def state(self):
         try:
-            cdp('Target.detachFromTarget', sessionId=sid, _response_timeout=5)
-        except Exception:
-            pass
-    if val.get('no_token'):
-        return None
-    status = int(val.get('status') or 0)
-    if status == 200 and val.get('text'):
-        return val['text'].encode('utf-8')
-    if status in BLOCKING_CODES:
+            return self.js(STATE) or 'wait'
+        except Exception:                            # between two pages there is nothing to ask
+            return 'wait'
+
+    def press(self, selector):
+        self.js(f'document.querySelector({json.dumps(selector)}).click()')
+
+    def fetch(self, url, timeout):
+        """The page's own request, with the page's own key. -> (status, text)"""
+        answer = json.loads(self.js(f"""(async () => {{
+          const r = await fetch({json.dumps(url)}, {{headers: {{Authorization: 'Bearer ' + localStorage.getItem('JWTKeycloakToken'), Accept: 'application/json'}}}});
+          return JSON.stringify([r.status, r.ok ? await r.text() : '']);
+        }})()""", timeout) or '[0, ""]')
+        return answer[0], answer[1]
+
+
+def sign_in(tab, *, wait=45, sleep=time.sleep, clock=time.monotonic):
+    """Brings the tab to an open sign-in without typing anything. Each button is pressed once; a page that wants the password or the owner's
+    decision is a SignInNeeded."""
+    pressed, until = set(), clock() + wait
+    while clock() < until:
+        state = tab.state()
+        if state == 'open':
+            return
+        if state in ('password', 'consent'):
+            raise SignInNeeded(f'says_{state}_wanted')
+        if state in PRESS and state not in pressed:
+            pressed.add(state)
+            tab.press(PRESS[state])
+        sleep(0.7)
+    raise SignInNeeded('says_sign_in_timeout')
+
+
+def _read(url, timeout, page):
+    try:
+        with page() as tab:
+            sign_in(tab)
+            status, text = tab.fetch(url, timeout)
+    except (SignInNeeded, TransientToolError):
+        raise
+    except Exception as error:                       # a browser that stopped answering is not an answer about the sit map
+        raise TransientToolError(f'says_browser_failed:{type(error).__name__}') from None
+    if status == 200:
+        return text.encode()
+    if status == 401:
+        raise SignInNeeded('says_key_refused')
+    if status in (403, 429):                         # the ministry says no or slow down: the source stops until the owner's yes
         raise ResourceBlocked(f'says_http_{status}')
-    return None
+    raise TransientToolError(f'says_server_{status}')
 
 
-def _get(url, timeout=60, *, env_file=None, token_file=None, get=_plain_get, current=session):
-    """One read of the layer. Uses the user's open signed-in SAYS browser tab first when present; otherwise falls back to the CSB account."""
-    if get is _plain_get and current is session:
-        from_browser = browser_fetch(url, timeout=timeout)
-        if from_browser is not None:
-            return from_browser
-    signed = current(env_file, token_file)
-    for attempt in (0, 1):
-        try:
-            return get(url, timeout=timeout, token=signed and signed['access_token'])
-        except urllib.error.HTTPError as error:
-            if error.code == 401 and signed and attempt == 0:
-                signed = current(env_file, token_file, fresh=True)
-                continue
-            if error.code == 401 and not signed:
-                raise ResourceBlocked('says_login_not_configured') from None
-            if error.code in BLOCKING_CODES:
-                raise ResourceBlocked(f'says_http_{error.code}') from None      # one incident on the status page instead of a failed call per listing
-            raise
+_closed = {'until': 0.0, 'why': ''}
 
 
-def layer(cache_path, now=None, fetch=_get, bbox=BBOX):
-    """The layer as parsed GeoJSON, from the day's cache or one request (the areas inside `bbox`, lon/lat)."""
-    now = time.time() if now is None else now
-    cache = Path(cache_path)
-    if cache.is_file() and now - cache.stat().st_mtime < CACHE_SECONDS:
-        return json.loads(cache.read_text())
+def _get(url, timeout=60, *, login=False, page=Page, ask=None):
+    """One read of the layer. `login`: may the owner's login app be asked, once, when e-Devlet wants the password?"""
+    if not login and time.monotonic() < _closed['until']:
+        raise SignInNeeded(_closed['why'])
+    try:
+        return _read(url, timeout, page)
+    except SignInNeeded as closed:
+        why = str(closed)
+        if login:
+            from verda.agency.parcel_bridge import open_site
+            said = (ask or open_site)('says')
+            if said == 'READY':
+                return _read(url, timeout, page)
+            why += ':' + said
+        _closed.update(until=time.monotonic() + REST, why=why)
+        raise SignInNeeded(why) from None
+
+
+def _save(path, text):
+    """Whole or not at all: a half-written layer must never take the place of the last good copy."""
+    path = Path(path)
+    temp = path.with_name(path.name + '.new')
+    temp.write_text(text)
+    temp.replace(path)
+
+
+def download(cache_path, fetch, bbox):
+    """The layer's areas inside `bbox` (lon/lat), read now and kept as the new copy. An answer that is cut short, or that suddenly holds less than
+    half of the last copy's areas, is refused: it would turn protected land into free land."""
     query = urllib.parse.urlencode({'service': 'WFS', 'version': '1.0.0', 'request': 'GetFeature', 'typeName': LAYER, 'outputFormat': 'application/json',
                                     'srsName': 'EPSG:4326', 'bbox': bbox + ',EPSG:4326'})
     raw = fetch(f'{LAYER_URL}?{query}')
     data = json.loads(raw)
-    if not isinstance(data.get('features'), list):
+    if not isinstance(data, dict) or not isinstance(data.get('features'), list):
         raise ValueError('says_layer_unreadable')
-    cache.write_text(raw.decode() if isinstance(raw, bytes) else raw)
+    count, last = len(data['features']), saved_layer(cache_path)
+    if isinstance(data.get('numberMatched'), int) and count < data['numberMatched']:
+        raise TransientToolError('says_layer_cut_short')
+    if last and count < len(last[0]['features']) / 2:
+        raise TransientToolError(f"says_layer_shrank_{len(last[0]['features'])}_to_{count}")
+    _save(cache_path, raw.decode() if isinstance(raw, bytes) else raw)
     return data
+
+
+def current_layer(cache_path, now=None, fetch=None, bbox=BBOX, closed=None, renew=False):
+    """-> (data, as_of, origin, why). The copy of the last day (unless `renew`); else the live layer; else the last copy ('saved_copy'), with why it
+    could not be renewed. `closed`: the source is stopped for this reason and must not be asked. Without any copy the reason is raised."""
+    now = time.time() if now is None else now
+    saved = saved_layer(cache_path)
+    if closed:
+        if saved is None:
+            raise ResourceBlocked(closed)
+        return saved[0], saved[1], 'saved_copy', closed
+    if saved and now - saved[1] < CACHE_SECONDS and not renew:
+        return saved[0], saved[1], 'live', None
+    try:
+        data = download(cache_path, fetch or _get, bbox)
+    except (TransientToolError, OSError, ValueError) as error:
+        if saved is None:
+            raise
+        return saved[0], saved[1], 'saved_copy', str(error)[:120] or type(error).__name__
+    return data, Path(cache_path).stat().st_mtime, 'live', None
 
 
 def layer_path(store):
@@ -414,7 +345,7 @@ def sale_parcels(store, listing_id, mode):
 ORDER = ('first', 'second', 'third', 'zone', 'boundary', 'none')
 
 
-def check(store, args, mode='local', now=None, fetch=_get):
+def check(store, args, mode='local', now=None, fetch=None):
     """Agent tool `sit.says`. Every parcel of the sale is overlaid; the most restrictive answer stands for the sale. Without the outline of
     every parcel the answer says so and nothing is concluded."""
     listing = args['listing_id']
@@ -424,18 +355,9 @@ def check(store, args, mode='local', now=None, fetch=_get):
     rings = {p: parcel_ring(store, listing, mode, p) for p in parcels}
     if any(r is None for r in rings.values()):
         return {**base, 'classification': 'no_geometry', 'missing': [p for p, r in rings.items() if r is None and p]}
-    cache = layer_path(store)
-    stopped = stopped_reason(store)
-    if stopped:
-        # The ministry's server is closed to us (it asks for a login since about 23 Oct 2026). Nothing is tried around that: the answer comes from
-        # the copy saved on the last good day and says so, with the copy's date, wherever it is shown.
-        saved = saved_layer(cache)
-        if saved is None:
-            raise ResourceBlocked(stopped)
-        data, as_of, origin = saved[0], saved[1], 'saved_copy'
-    else:
-        data = layer(cache, now, fetch)
-        as_of, origin = cache.stat().st_mtime if cache.is_file() else now, 'live'
+    # While the source is stopped or its sign-in is closed the answer comes from the last copy and says so, with the copy's date, wherever it
+    # is shown. The olive round renews this copy too (region_check). A new 403/429 still stops the source here, as a stop for the owner.
+    data, as_of, origin, _ = current_layer(layer_path(store), now, fetch, closed=stopped_reason(store))
     base.update(layer_as_of=as_of, layer_origin=origin)
     per = []
     for p, ring in rings.items():
@@ -493,15 +415,60 @@ def _in_box(x, y, polygon):
     return x0 <= x <= x1 and y0 <= y <= y1
 
 
-def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fetch=_get):
-    """Every listing of the region with a known parcel centre, checked against the live layer; the answer is kept in the listing's `land`.
-    One layer request per day for the whole region. -> {'checked': n, 'in_area': [(listing_id, statuses)], 'layer_areas': n}"""
+def region_layer_path(region_key, cache_dir=Path('.local')):
     from verda.agency import regions
-    spec = regions.region(region_key)
-    now = time.time() if now is None else now
     # the box is part of the name: a region that grew must not be checked against a copy of its old, smaller box
-    box = hashlib.sha256(spec['bbox'].encode()).hexdigest()[:8]
-    data = layer(Path(cache_dir) / f'regions.says-{region_key}-{box}.json', now, fetch, bbox=spec['bbox'])
+    box = hashlib.sha256(regions.region(region_key)['bbox'].encode()).hexdigest()[:8]
+    return Path(cache_dir) / f'regions.says-{region_key}-{box}.json'
+
+
+def _cut(data, bbox):
+    """The areas that meet `bbox`: what the server answers for that box."""
+    x0, y0, x1, y1 = map(float, bbox.split(','))
+    kept = []
+    for feature in data['features']:
+        rings = [polygon[0] for polygon in _polygons(feature)]
+        if rings:
+            a0, b0, a1, b1 = _bounds(rings)
+            if a0 <= x1 and a1 >= x0 and b0 <= y1 and b1 >= y0:
+                kept.append(feature)
+    return {'type': 'FeatureCollection', 'features': kept}
+
+
+def region_layer(region_key, *, cache_dir=Path('.local'), now=None, fetch=None, closed=None, login=None, renew=False, also=None):
+    """The region's layer the way `current_layer` answers, plus why the source has to stop, if it does. `login`: may the login app be asked (None:
+    only when the copy is missing or older than a week)? `also`: Datça's copy, renewed from the same download when its box lies in the region's."""
+    from verda.agency import regions
+    bbox, now = regions.region(region_key)['bbox'], time.time() if now is None else now
+    path = region_layer_path(region_key, cache_dir)
+    saved, stopped = saved_layer(path), None
+    if login is None:
+        login = saved is None or now - saved[1] > RENEW_SECONDS
+    try:
+        data, as_of, origin, why = current_layer(path, now, fetch or functools.partial(_get, login=login), bbox, closed, renew)
+    except ResourceBlocked as blocked:
+        if saved is None:
+            raise
+        stopped = why = str(blocked)                 # the ministry refused: the copy answers, and the caller stops asking
+        data, as_of, origin = saved[0], saved[1], 'saved_copy'
+    if also and origin == 'live':
+        x0, y0, x1, y1 = map(float, bbox.split(','))
+        a0, b0, a1, b1 = map(float, BBOX.split(','))
+        other = saved_layer(also)
+        if x0 <= a0 and y0 <= b0 and x1 >= a1 and y1 >= b1 and (other is None or other[1] < as_of):
+            _save(also, json.dumps(_cut(data, BBOX), ensure_ascii=False))
+            os.utime(also, (as_of, as_of))
+    return {'data': data, 'as_of': as_of, 'origin': origin, 'why': why, 'stopped': stopped if stopped != closed else None}
+
+
+def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fetch=None, closed=None, login=None, also=None):
+    """Every listing of the region with a known parcel, checked against the layer; the answer is kept in the listing's `land`. One layer request a
+    day at most for the whole region. -> {'checked': n, 'in_area': [(listing_id, statuses)], 'layer_areas': n, 'as_of': time of the copy,
+    'why': why the copy could not be renewed, 'stopped': the ministry's refusal, if there was one}"""
+    from verda.agency import regions
+    now = time.time() if now is None else now
+    layer = region_layer(region_key, cache_dir=cache_dir, now=now, fetch=fetch, closed=closed, login=login, also=also)
+    data = layer['data']
     db = db or regions.region_db()
     checked, in_area = 0, []
     for row in db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND land IS NOT NULL', (region_key,)).fetchall():
@@ -514,14 +481,15 @@ def region_check(region_key, *, db=None, cache_dir=Path('.local'), now=None, fet
             found = overlap(land['ring'], data)
             hits = [{'status': a.get('SitDurum'), 'name': a.get('Adi') or a.get('Ad'), 'decision_no': a.get('KararNo'),
                      'decision_date': a.get('KararTarih'), 'share': a['share']} for a in found['areas']]
-            land['says'] = {'checked_at': now, 'method': 'parcel_outline', 'areas': [h for h in hits if h['share'] >= COUNTS_FROM],
-                            'boundary': [h for h in hits if h['share'] < COUNTS_FROM], 'class': classify(found['fractions'])}
+            said = {'method': 'parcel_outline', 'areas': [h for h in hits if h['share'] >= COUNTS_FROM],
+                    'boundary': [h for h in hits if h['share'] < COUNTS_FROM], 'class': classify(found['fractions'])}
         else:
-            hits = status_at(centre[1], centre[0], data)
-            land['says'] = {'checked_at': now, 'method': 'parcel_centre', 'areas': hits}
-        db.execute('UPDATE region_listings SET land=? WHERE region=? AND listing_id=?', (json.dumps(land, ensure_ascii=False), region_key, row['listing_id']))
+            said = {'method': 'parcel_centre', 'areas': status_at(centre[1], centre[0], data)}
+        # only this answer is written, and only while the parcel is still the one it speaks about: other steps write into `land` at the same time
+        db.execute("UPDATE region_listings SET land=json_set(land, '$.says', json(?)) WHERE region=? AND listing_id=? AND json_extract(land, '$.parcel_url') IS ?",
+                   (json.dumps({'checked_at': now, 'layer_as_of': layer['as_of'], **said}, ensure_ascii=False), region_key, row['listing_id'], land.get('parcel_url')))
         checked += 1
-        if land['says']['areas']:
-            in_area.append((row['listing_id'], [h['status'] for h in land['says']['areas']]))
+        if said['areas']:
+            in_area.append((row['listing_id'], [h['status'] for h in said['areas']]))
     db.commit()
-    return {'checked': checked, 'in_area': in_area, 'layer_areas': len(data['features'])}
+    return {'checked': checked, 'in_area': in_area, 'layer_areas': len(data['features']), **{k: layer[k] for k in ('as_of', 'why', 'stopped')}}

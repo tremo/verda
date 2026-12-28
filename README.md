@@ -206,22 +206,19 @@ Görevlerin sonucu doğrudan resmî kanıt veya uygunluk kararı sayılmaz. Alan
 
 ### Çalışan çekirdek
 
-### Bakanlığın sit haritası (SAYS) girişi
+### e-Devlet ile açılan kaynaklar: parsel ve sit
 
-Sit katmanı 23 Ekim 2026'dan beri yalnız giriş yapmış kullanıcıya açık. Verda, Bakanlığın kendi giriş sayfasındaki kullanıcı adı/şifre formuyla (giris.csb.gov.tr, e-Devlet değil) sahibinin ÇŞİDB hesabıyla girer. Hesap bilgisi yalnız `.local/says.env` dosyasındadır, Git'e girmez:
+Ada/parsel sorgusu ve doğal sit haritası sahibinin kendi e-Devlet oturumuyla, kendi Chrome'unda okunur. Şifre, SMS kodu ve oturum anahtarı Verda'nın koduna hiç girmez.
 
+- **Ada/parsel:** önce Ulusal Coğrafi Bilgi Platformu (ucbp.tucbs.gov.tr), cevap yoksa TKGM (`parcel_bridge.py`). Bir noktada hangi parselin olduğunu yalnız TKGM söyler; yol kontrolü bu yüzden TKGM'de kalır.
+- **Doğal sit (SAYS):** Verda says.csb.gov.tr için arka planda kendi sekmesini açar. Oturum bitmişse Bakanlığın "Vatandaş Girişi" ve "e-Devlet ile Giriş" düğmelerine basar; e-Devlet oturumu açıksa bu yeter. Bölgenin bütün katmanı tek istekle iner, Datça'nın kopyası da aynı indirmeden yenilenir.
+- **Şifre istenirse** sahibin giriş uygulaması çağrılır (`open_site`): bütün siteler için günde en çok 3 giriş yapar, kilitli Mac'te yapmaz. Sit haritası için ancak kopya bir haftadan eskiyse çağrılır.
+- **Oturum açılamazsa** sit kontrolü son kopyadan cevap verir ve kopyanın tarihini yazar. Yarım inen veya alan sayısı birden yarıya düşen harita kabul edilmez. 403/429 kaynağı durdurur, sahibi açana kadar sorulmaz.
+
+```bash
+verda agency-says-login            # haritayı şimdi e-Devlet oturumuyla indir; --resume durdurulmuş kaynağı da açar
+verda agency-region-sit --region latmos
 ```
-SAYS_USERNAME=...
-SAYS_PASSWORD=...
-```
-
-Dosya `chmod 600` olmalı. Şifre yalnız giriş formuna gönderilir; oturum süresi bitene dek `.local/says-session.json` dosyasında (600) tutulur. Kod, captcha veya başka bir ekran çıkarsa giriş durur ve sahibine bildirilir; etrafından dolaşılmaz. Denemek ve 401 yüzünden durmuş kaynağı yeniden açmak için:
-
-```
-.venv/bin/verda agency-says-login --resume
-```
-
-Bölge ilanları (Latmos) için: `.venv/bin/verda agency-region-sit --region latmos`.
 
 Yeni durum `.local/agency.sqlite` dosyasındadır. Eski arşiv ve önceki workflow veritabanları aynen korunur. `agency-init` tekrar çalıştırılabilir; şema v1→v2→v3 yükseltmesi işlemseldir. v3 görev yürütücüsü durum bildirimlerini ekler. Yedeklerde üç veritabanı da bulunmalıdır.
 
@@ -241,7 +238,7 @@ Başında `neon:` olan bir Telegram mesajı Mac'teki Antigravity uygulamasında 
 
 ### Zeytinlik araştırma kanalı (Datça'dan ayrı)
 
-Datça dışındaki aramalar (ilki Muğla-Aydın zeytinlikleri, anahtarı `latmos`: Milas, Menteşe, Seydikemer, Köyceğiz, Kavaklıdere, Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu ilçelerinin tamamı) yalnızca kendi deposunu, `.local/regions.sqlite`'ı kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
+Datça dışındaki aramalar (ilki Muğla-Aydın zeytinlikleri, anahtarı `latmos`: Milas, Menteşe, Seydikemer, Köyceğiz, Kavaklıdere, Karpuzlu, Çine, Koçarlı, Söke, Bozdoğan, Yenipazar, Karacasu ilçelerinin tamamı) yalnızca kendi tablolarını (`.local/agency.sqlite` içinde `region_*`) kullanır. Datça sıralaması, kararları ve satıcı mesajları bu kayıtları hiç görmez.
 
 ```bash
 verda agency-region-scan --region latmos       # ilan kartları ve detaylar (çalışan servisler okur)
@@ -249,24 +246,24 @@ verda agency-region-rank --region latmos --refresh   # yeni parseller (TKGM + ar
 ```
 
 Puan 100 üzerindendir ve ölçütler `src/verda/agency/olive-criteria.json` dosyasındadır. Ağırlıkları sahibi belirledi: en ağır ölçüt ucuzluk, ardından ağaçlar ve yol. Satıcıya mesaj gönderilmez.
-- **Fiyat (35):** m² fiyatının bölge ortancasına oranı.
-- **Ürün (29):** ağaç sayısı 20 puan (tapudaki sayı; tapuda yoksa satıcının yazdığı), çeşit 6, coğrafi işaret alanı 3.
-- **Arazi (28):** yol 12 (TKGM komşu taraması; her kenarı numaralı parsel olan parselin kadastroda yola cephesi yoktur), alan 8, eğim 5, rakım 3.
+- **Fiyat (37):** m² fiyatının bölge ortancasına oranı.
+- **Ürün (30):** ağaç sayısı 21 puan (tapudaki sayı; tapuda yoksa satıcının yazdığı), çeşit 6, coğrafi işaret alanı 3.
+- **Arazi (25):** yol 13 (TKGM komşu taraması; her kenarı numaralı parsel olan parselin kadastroda yola cephesi yoktur), alan 9, rakım 3.
 - **Hukuk (8):** tapu türü, TKGM eşleşmesi, nitelik.
-- **İklim (puansız):** 2041-2050 projeksiyonu ve bakı yalnızca bilgi olarak gösterilir.
+- **Puansız bilgi:** eğim (robotik tarım hedefi nedeniyle 28 Aralık 2026'da puandan çıktı), bakı ve 2041-2050 iklim projeksiyonu.
 
-`verda agency-region-read` ilan metnini model ile okur ve ağaç sayısı, çeşit, yol ve su için satıcının kendi sözünü alıntılar. Alıntısı metinde bulunmayan cevap atılır. `verda agency-region-road` yol taramasını yapar: yavaştır, istekler 5 saniye arayla gider ve TKGM durdurursa tarama da durur.
+`verda agency-region-read` ilan metnini model ile okur ve ağaç sayısı, çeşit, yol ve su için satıcının kendi sözünü alıntılar. Alıntısı metinde bulunmayan cevap atılır. `verda agency-region-road` yol taramasını yapar: 24 saatte en çok 90 soru sorar, sorular en az 60 saniye arayla gider, bilinen komşu tekrar sorulmaz, yarım kalan parsel ertesi gün kaldığı yerden sürer. TKGM durdurursa tarama da durur.
 
 Sahibinin köy listesi (`preferred_villages`, olive-criteria.json) puan vermez: o köylerdeki ilan "⭐ tercihli köy" diye işaretlenir.
 
 Sit: 1. ve 2. derece ile Kesin Korunacak Hassas Alan listeden çıkar (kayıt durur); 3. derece ve Nitelikli Doğal Koruma Alanı -20; Sürdürülebilir Koruma alanı yalnızca kırmızı yazılır. Hisseli tapu ve büyük bir parselde pay satışı kırmızı işaretlenir. Bilinmeyen bir değer puan vermez ve "bilinmiyor" listesine girer; tahmin edilmez.
 
-**Günlük tur:** `com.verda.olive-daily` (launchd) her gece 03:30'da `verda agency-region-daily --region latmos` çalıştırır. Tur sırayla şunları yapar: yeni ilanlar, yeni parseller, sit, en çok 30 ilan metni, ardından en üstteki parsellerden başlayarak bütün parsellerin yol taraması ve son sıralama. TKGM için günlük sınır yoktur: TKGM IP başına günlük sınıra ulaşıp 403/429 verirse modem yeniden başlatılır (TKGM'nin kendi önerisi, sahibinin 29 Kasım 2026 kararı, `tkgm_modem_reset`), TKGM normal cevap verirse adım kaldığı yerden sürer; yeniden başlatma için tavan yoktur; iki yeniden başlatma boyunca hiç ilerlemeyen adım durur. Datça'yla çakışmamak için şu kurallar geçerli:
+**Günlük tur:** `com.verda.olive-daily` (launchd) her gece 03:30'da `verda agency-region-daily --region latmos` çalıştırır. Tur sırayla şunları yapar: yeni ilanlar, yeni parseller, sit, en çok 30 ilan metni, ardından en üstteki parsellerden başlayarak bütün parsellerin yol taraması ve son sıralama. Bir adım hata verirse raporda adı yazılır ve tur sürer. Gece Mac kilitli olduğu için giriş gerektiren iş (platformdan parsel, sit haritasını yenileme, yol kontrolü) kalırsa aynı süreç Mac'in açılmasını bekler ve yalnız o kısmı yapar. TKGM 26-28 Aralık 2026'da üç kez 120-182 sorudan sonra kapandı ve IP yenilemek açmadı; yol kontrolü bu yüzden günde 90 soruyla sınırlıdır ve modem yeniden başlatılmaz (`tkgm_modem_reset`, 25 Aralık 2026'dan beri kapalı). Datça'yla çakışmamak için şu kurallar geçerli:
 - Sahibinden okumaları Datça'nın kuyruğundan ve kaynak kilidinden geçer (öncelik 8).
 - TKGM'ye Datça'nın `tkgm` kaynağını kilitleyerek gidilir: Datça o sırada sorguluyorsa tur bekler, bittikten sonra Datça'nın her zamanki 45 saniyelik arası bırakılır.
 - Datça'da durdurulmuş bir kaynak (`halted` ya da açık olay) o gün atlanır. Kanal Datça'nın durdurmasını kaldırmaz ve modemi yeniden başlatmaz.
 - Turun raporu (ne yapıldı, ne atlandı, ilk 10 ilan linkleriyle) Telegram servisiyle eşleşmiş sohbete bir kez gönderilir.
-- Modem yeniden başlatıldıktan sonra da 403/429 alınırsa ya da Sahibinden/sit haritası durdurursa kanal o kaynağı `.local/regions.blocks.json`'a yazar ve sahibi `--resume tkgm` diyene kadar kullanmaz.
+- TKGM, Sahibinden veya sit haritası 403/429 ile durdurursa kanal o kaynağı `.local/regions.blocks.json`'a yazar ve sahibi `--resume <kaynak>` diyene kadar kullanmaz; sit kontrolü bu sırada son kopyadan sürer.
 
 Open-Meteo bir hücreyi bir kez verir, cevap saklanır, istekler arasında 200 saniye beklenir. 429 gelirse durum kayda geçer ve sahibi `--resume-climate` diyene kadar yeniden sorulmaz.
 

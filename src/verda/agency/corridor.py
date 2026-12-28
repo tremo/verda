@@ -192,6 +192,62 @@ def analyse(subject: dict, fetch=fetch_json, sleep=time.sleep, delay=PROBE_DELAY
                      if corridor else 'Boş yanıt yol kanıtı değildir; kanıt bulunamadı ≠ yol yok.')}
 
 
+PARCEL_CAP = 60           # real questions for one parcel at most; what stays unasked is written as such
+WELL_INSIDE_M = 1.0       # stored outlines are rounded to about a metre
+
+
+class _CapReached(Exception):
+    pass
+
+
+class _Known:
+    """Stands before `fetch`. TKGM gives a neighbour's whole outline with each answer, so a point well inside a neighbour already seen is answered
+    from that outline instead of being asked."""
+
+    def __init__(self, fetch, cap):
+        self.fetch, self.cap, self.seen, self.asked, self.points = fetch, cap, [], 0, 0
+
+    def __call__(self, url):
+        lat, lon = map(float, url.rstrip('/').split('/')[-2:])
+        for ring, feature in self.seen:
+            if _well_inside(lon, lat, ring):
+                self.points += 1
+                return feature
+        if self.asked >= self.cap:
+            raise _CapReached
+        self.points += 1
+        self.asked += 1
+        feature = self.fetch(url)
+        shape = (feature.get('geometry') or {}) if identity(feature) else {}
+        if shape.get('type') == 'Polygon' and len(shape.get('coordinates') or []) == 1:      # an outline with holes or parts is not trusted for this
+            self.seen.append(([p[:2] for p in shape['coordinates'][0]], feature))
+        return feature
+
+
+def _well_inside(lon, lat, ring):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        if (y1 > lat) != (y2 > lat) and lon < (x2 - x1) * (lat - y1) / (y2 - y1) + x1:
+            inside = not inside
+    if not inside:
+        return False
+    plane = Plane(lon, lat)
+    return dist_to_ring((0, 0), [plane.to_xy(*p) for p in ring]) >= WELL_INSIDE_M
+
+
+def frontage(subject, fetch, cap=PARCEL_CAP):
+    """`analyse` with the fewest questions: a known neighbour is not asked twice and the first road candidate ends the run. The pace is the business of
+    `fetch`. 'requests' counts the questions really asked."""
+    limit = 10 ** 6
+    while True:
+        ask = _Known(fetch, cap)
+        try:
+            found = analyse(subject, fetch=ask, sleep=lambda _: None, delay=0, max_requests=limit, first_candidate=True)
+            return {**found, 'requests': ask.asked}
+        except _CapReached:
+            limit = ask.points      # once more up to the same point: the rest is written as not asked
+
+
 def listing_corridor(store, args, *, mode, fetch=fetch_json, sleep=time.sleep):
     listing = args['listing_id']
     from verda.agency.research import fact_status

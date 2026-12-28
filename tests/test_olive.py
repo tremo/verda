@@ -1,4 +1,6 @@
 import json
+import time
+import urllib.error
 from types import SimpleNamespace
 
 import pytest
@@ -105,11 +107,21 @@ def test_climate_is_information_only():
     assert info['heat40_days'] == 30 and info['aspect'] == 'kuzey'
 
 
+def test_slope_is_information_only():
+    """Owner, 14 Dec 2026: the grove is planned for robots, so a steep parcel loses nothing; its slope is only stated."""
+    crit = olive.criteria()
+    flat, steep = _row(), _row(terrain={'elevation_m': 300, 'slope_pct': 48, 'faces': 'kuzey'})
+    a, b = (olive.score(row, SPEC, crit, None, 100.0) for row in (flat, steep))
+    assert a['total'] == b['total'] and 'slope_pct' not in {p['key'] for p in b['parts']}
+    assert {i['key']: i['value'] for i in b['info']}['slope_pct'] == 48
+    assert sum(spec['points'] for group in ('product', 'land', 'money', 'legal') for spec in crit[group].values()) == 100
+
+
 def test_tree_count_weighs_most():
     crit = olive.criteria()
     many = olive.score(_row(), SPEC, crit, None, 100.0)['total']
     none = olive.score(_row(property_type='Zeytinlik'), SPEC, crit, None, 100.0)['total']
-    assert many - none == 20
+    assert many - none == 21
 
 
 def test_first_and_second_degree_sit_leave_the_list_and_third_or_nitelikli_cost_twenty():
@@ -140,7 +152,7 @@ def test_unknown_values_give_no_points_and_are_listed():
     row = _row(terrain=None, says=None)
     s = olive.score(row, SPEC, olive.criteria(), None, 100.0)
     assert s['known_max'] < 100
-    assert 'eğim %' in s['unknown'] and any('sit' in u for u in s['unknown'])
+    assert 'rakım bandı' in s['unknown'] and any('sit' in u for u in s['unknown'])
 
 
 def test_milas_listings_carry_the_mining_law_question():
@@ -213,7 +225,7 @@ def test_cheapness_weighs_most():
     crit = olive.criteria()
     cheap = olive.score(_row(), SPEC, crit, None, 100.0)['total']          # 60 TL/m² against a median of 100
     dear = olive.score(_row(), SPEC, crit, None, 40.0)['total']            # 1.5 times the median
-    assert cheap - dear == 35
+    assert cheap - dear == 37
 
 
 def test_an_enclosed_parcel_gets_no_road_points_and_a_red_flag():
@@ -230,7 +242,7 @@ def test_the_sellers_tree_count_and_variety_count_when_the_deed_has_none():
     s = olive.score(row, SPEC, olive.criteria(), None, 100.0)
     trees = next(p for p in s['parts'] if p['key'] == 'trees')
     variety = next(p for p in s['parts'] if p['key'] == 'variety')
-    assert trees['value'] == 400 and trees['points'] == 10 and '400 kök zeytin' in trees['why']
+    assert trees['value'] == 400 and trees['points'] == trees['max'] / 2 and '400 kök zeytin' in trees['why']
     assert variety['points'] == 6
 
 
@@ -512,3 +524,160 @@ def test_the_map_layer_is_fetched_once_a_week_and_a_refusal_stops_the_step(tmp_p
     asked = len(calls)
     assert nearby.run('latmos', S, db=db, fetch=refuse) == {'checked': 0, 'near_quarry': [], 'stopped': None}   # nothing new: the map is not asked
     assert len(calls) == asked and nearby.run('latmos', S, db=db, fetch=fetch, again=True)['checked'] == 1
+
+
+# ---- the round goes on after a failing step, and finishes later what a locked Mac kept from it (28 Dec 2026) ------------------------------
+
+QUIET = {'scan': lambda: {}, 'enrich_': lambda: {'enriched': 0}, 'outlines_': lambda: {'fetched': 0, 'stopped': None}, 'sit': lambda: {'checked': 0}, 'read': lambda: {},
+         'trees_': lambda: {}, 'nearby_': lambda: {}, 'road_': lambda order: {'checked': 0}, 'rank_': lambda: ([], None)}
+
+
+def _round(tmp_path, monkeypatch, **steps):
+    lease = olive.tkgm_lease
+    monkeypatch.setattr(olive, 'tkgm_lease', lambda store: lease(store, gap=0))
+    return olive.daily('latmos', _agency(tmp_path), blocks=tmp_path / 'blocks.json', report=None, **{**QUIET, **steps})
+
+
+def test_a_failing_step_is_named_and_the_round_goes_on(tmp_path, monkeypatch):
+    calls = []
+    out = _round(tmp_path, monkeypatch, sit=lambda: 1 / 0, read=lambda: calls.append('read') or {'read': 2}, rank_=lambda: (calls.append('rank') or [], None))
+    assert calls == ['read', 'rank'] and out['failed'] == {'sit': 'ZeroDivisionError: division by zero'}
+    text = olive.report_text(out)
+    assert 'sit kontrolü adımı yapılamadı' in text and 'Okunan ilan metni: 2' in text
+
+
+def test_a_closed_sit_source_is_checked_from_the_copy_every_round(tmp_path, monkeypatch):
+    from verda.agency import says
+    asked = {}
+    monkeypatch.setattr(says, 'region_check', lambda region, **options: asked.update(options) or {'checked': 3, 'as_of': 1.0, 'why': options['closed'], 'stopped': None, 'in_area': []})
+    olive.block_channel('says', 'says_http_403', path=tmp_path / 'blocks.json')
+    out = _round(tmp_path, monkeypatch, sit=None)
+    assert asked['closed'] == 'channel_stop:says_http_403' and out['sit']['checked'] == 3 and 'in_area' not in out['sit']
+    assert asked['also'].name.endswith('.says-layer.json')                                # Datça's copy is renewed by the same download
+
+
+def test_the_second_part_of_a_round_does_not_scan_sahibinden_again(tmp_path, monkeypatch):
+    out = _round(tmp_path, monkeypatch, scan=lambda: pytest.fail('the night already read the listings'), later=True)
+    assert out['later'] and 'scan' not in out and 'Mac açılınca yapılan kısım' in olive.report_text(out)
+
+
+@pytest.mark.parametrize('out,waits', [
+    ({'parcel_source': {'platform_login': 'mac_locked'}, 'enrich': {'enriched': 0, 'waiting': 4}}, True),
+    ({'parcel_source': {'platform_login': 'mac_locked'}, 'enrich': {'enriched': 0}, 'outlines': {'stopped': 'ucbp_unavailable:UCBP_LOGIN'}}, True),
+    ({'parcel_source': {'platform_login': 'mac_locked'}, 'enrich': {'enriched': 2}, 'outlines': {'stopped': None}}, False),      # nothing is left to ask
+    ({'sit': {'checked': 9, 'why': 'says_password_wanted:mac_locked'}}, True),
+    ({'sit': {'checked': 9, 'why': 'says_password_wanted'}}, False),                      # the copy is young: no login was asked for
+    ({'road': {'checked': 0, 'stopped': 'tkgm_login_required'}}, True),
+    ({'road': {'checked': 2, 'stopped': 'tkgm_day_full'}}, False),
+    ({'parcel_source': {'platform_login': 'daily_limit'}, 'enrich': {'waiting': 4}}, False)])
+def test_only_what_a_locked_mac_kept_back_is_waited_for(out, waits):
+    assert olive.waits_for_login(out) is waits
+
+
+def test_the_round_waits_for_an_open_mac_that_is_not_being_typed_on():
+    clock = [0.0]
+    def wait(locked, idle, hours=1):
+        clock[0] = 0.0
+        done = olive.wait_until_open(hours=hours, locked=lambda: locked(clock[0]), idle=lambda: idle, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0])
+        return done, clock[0]
+    assert wait(lambda t: t < 600, 90) == (True, 600)                                     # opened after ten minutes, nobody typing
+    done, at = wait(lambda t: t < 600, 5)                                                 # in use all the time: after half an hour it goes ahead
+    assert done and at == 600 + olive.OPEN_SECONDS
+    assert wait(lambda t: True, 90)[0] is False
+
+
+def test_the_same_process_finishes_the_round_once_the_mac_is_open(tmp_path, monkeypatch, capsys):
+    from verda.agency import commands
+    rounds = []
+    def daily(region, store, *, road_cap, later):
+        rounds.append(later)
+        return {'region': region, 'top': ['1. ilan'], 'sit': {'why': 'says_password_wanted:mac_locked'}}
+    monkeypatch.setattr(olive, 'daily', daily)
+    monkeypatch.setattr(olive, 'wait_until_open', lambda: True)
+    args = SimpleNamespace(region='latmos', resume=None, road=None, rest=False, no_wait=False)
+    assert commands.region_daily(None, args, folder=tmp_path) == 0 and rounds == [False, True]       # and no third time
+    rounds.clear()
+    args.no_wait = True
+    commands.region_daily(None, args, folder=tmp_path)
+    assert rounds == [False]
+    args.no_wait, rounds[:] = False, []
+    monkeypatch.setattr(olive, 'wait_until_open', lambda: False)
+    commands.region_daily(None, args, folder=tmp_path)
+    assert rounds == [False]
+    import fcntl
+    with open(tmp_path / 'regions.daily-latmos.lock', 'w') as other:                        # a round is at work
+        fcntl.flock(other, fcntl.LOCK_EX)
+        rounds.clear()
+        commands.region_daily(None, args, folder=tmp_path)
+        assert rounds == [] and 'hâlâ sürüyor' in capsys.readouterr().out
+
+
+def test_the_report_says_from_which_day_the_sit_map_is_and_why_it_is_not_newer():
+    day = time.mktime((2026, 12, 27, 17, 0, 0, 0, 0, -1))
+    assert olive.sit_text({'checked': 164, 'as_of': day, 'why': None}) == 'Sit kontrolü: 164 parsel, harita 27.12.2026 tarihli'
+    text = olive.sit_text({'checked': 164, 'as_of': day, 'why': 'says_password_wanted:mac_locked'})
+    assert 'yenilenemedi' in text and 'e-Devlet' in text and 'Mac kilitli' in text
+    assert olive.sit_text({'checked': 0, 'stopped': 'says_http_403'}) == 'Sit kontrolü yapılamadı: Bakanlık erişimi reddetti'
+    assert olive.sit_reason('channel_stop:says_http_403') == olive.sit_reason('halted:says_http_403') == 'Bakanlık erişimi reddetti'
+
+
+def test_the_report_leaves_the_road_check_to_the_slow_run_and_names_a_full_day():
+    base = {'region': 'latmos', 'at': 0}
+    text = olive.report_text({**base, 'skipped': {'road': 'slow_road_run'}})
+    assert 'yavaş tarama sürdürüyor' in text and 'slow_road_run' not in text
+    assert 'yarın kaldığı yerden' in olive.report_text({**base, 'road': {'checked': 2, 'stopped': 'tkgm_day_full'}})
+    waiting = {**base, 'parcel_source': {'platform_down': 'UCBP_LOGIN', 'platform_login': 'mac_locked'}, 'enrich': {'waiting': 3}}
+    assert "Mac'i açınca kendiliğinden" in olive.report_text(waiting) and 'bir kez girmen gerek' in olive.report_text({**waiting, 'later': True})
+
+
+# ---- TKGM's questions for the road check: few, far apart, never twice (28 Dec 2026) --------------------------------------------------------
+
+def _questions(tmp_path, ask, at, **options):
+    slept = []
+    questions = olive.RoadQuestions(ask, folder=tmp_path / 'answers', sleep=lambda s: slept.append(s) or at.__setitem__(0, at[0] + s), now=lambda: at[0], **options)
+    return questions, slept
+
+
+def test_a_tkgm_answer_is_asked_once_and_the_next_question_waits(tmp_path):
+    import contextlib
+    at, asked, leases = [1e9], [], []
+    @contextlib.contextmanager
+    def lease():
+        leases.append(1)
+        yield
+    def ask(url):
+        asked.append(url)
+        if url == 'gap':
+            raise urllib.error.HTTPError(url, 404, 'Not Found', None, None)
+        return {'answer': url}
+    questions, slept = _questions(tmp_path, ask, at, lease=lease)
+    assert questions('a') == {'answer': 'a'}
+    at[0] += 10
+    with pytest.raises(urllib.error.HTTPError) as error:
+        questions('gap')
+    assert error.value.code == 404 and slept == [questions.GAP - 10]
+    assert questions('a') == {'answer': 'a'}
+    with pytest.raises(urllib.error.HTTPError):                                             # "nothing there" is an answer too
+        questions('gap')
+    assert asked == ['a', 'gap'] and len(leases) == 2                                       # a kept answer costs no question and no turn at TKGM
+    at[0] += questions.KEEP + 1
+    questions('a')
+    assert asked == ['a', 'gap', 'a']
+
+
+def test_the_days_questions_end_before_tkgm_refuses_and_go_on_the_next_day(tmp_path):
+    at, asked = [1e9], []
+    questions, _ = _questions(tmp_path, lambda url: asked.append(url) or {}, at)
+    for n in range(questions.A_DAY):
+        questions(str(n))
+    with pytest.raises(ResourceBlocked, match='tkgm_day_full'):
+        questions('one more')
+    assert len(asked) == questions.A_DAY
+    at[0] += 86400
+    questions('one more')
+    assert asked[-1] == 'one more'
+
+
+def test_a_full_day_ends_the_road_run_without_stopping_the_channel(tmp_path, monkeypatch):
+    out = _round(tmp_path, monkeypatch, road_=lambda order: {'checked': 2, 'stopped': 'tkgm_day_full'})
+    assert out['road']['checked'] == 2 and olive.channel_blocked(tmp_path / 'blocks.json') == {}

@@ -18,6 +18,30 @@ def bridge_path():
     return Path(os.environ.get('VERDA_PARCEL_CLI') or Path(__file__).resolve().parents[4] / 'tkgm-giris/verda-parsel')
 
 
+LOGIN_WAIT = 350         # the login app ends by itself within 330 s
+LOGIN_WORDS = {'mac_locked': 'Mac kilitli olduğu için otomatik giriş yapılamadı', 'daily_limit': 'günlük giriş hakkı dolmuştu',
+               'too_soon': 'az önce başka bir giriş denenmişti', 'APP_BUSY': 'giriş uygulaması o sırada başka bir siteyi açıyordu'}
+
+
+def open_site(site, *, cli=None):
+    """Ask the owner's own login app to open a site ('tkgm', 'platform', 'says') with the owner's e-Devlet account. Its limits (3 logins a day for
+    all sites, never on a locked Mac) decide. -> its one-word status; 'READY' when the site is open."""
+    app = Path(cli or bridge_path()).parent / 'tkgm-ac'
+    if not app.is_file():
+        return 'NO_LOGIN_APP'
+    try:
+        done = subprocess.run([str(app), *([] if site == 'tkgm' else [site])], capture_output=True, text=True, timeout=LOGIN_WAIT)
+    except (OSError, subprocess.TimeoutExpired):
+        return 'APP_ERROR'
+    said = (done.stderr.strip().splitlines() or ['NO_RESULT'])[-1]
+    return said if done.returncode or said == 'READY' else 'NO_RESULT'
+
+
+def login_words(status):
+    """The login app's status in the owner's words."""
+    return LOGIN_WORDS.get(status, f"otomatik giriş olmadı ({status or 'denenmedi'})")
+
+
 def title(kind):
     """The platform writes the parcel's kind in capitals, TKGM's own service as "185 Ağaçlı Zeytinlik"; the readers know the second."""
     lower = str(kind or '').replace('İ', 'i').replace('I', 'ı').lower()
@@ -26,11 +50,12 @@ def title(kind):
 
 class RegionFetcher:
     PLATFORM_REST = 600      # seconds the platform is left alone after it gave no answer
-    LOGIN_WAIT = 350         # the login app ends by itself within 330 s
+    TKGM_SESSION = 1800      # a TKGM session that closes again within this time is not reopened: something else is wrong
 
     def __init__(self, tkgm=True, login=False):
-        self.login = login                 # may the owner's login app be asked to open the platform (at most once)?
-        self.login_status = None
+        self.login = login                 # may the owner's login app be asked to open a closed session?
+        self.login_status = None           # what it said about the platform (asked at most once)
+        self.tkgm_login, self.tkgm_opened = None, 0.0
         self.tkgm = tkgm                   # False: TKGM is stopped, so only the platform may be asked
         self.asked = {'ucbp': 0, 'tkgm': 0}
         self.platform_down, self.rest_until = None, 0.0
@@ -59,17 +84,26 @@ class RegionFetcher:
         return result.stdout
 
     def open_platform(self):
-        """Ask the owner's login app once; its own limits (3 a day, never on a locked Mac) decide. -> is the platform open now?"""
-        app = self.cli.parent / 'tkgm-ac'
-        if not self.login or self.login_status or not app.is_file():
+        """Ask the owner's login app once. -> is the platform open now?"""
+        if not self.login or self.login_status or not (self.cli.parent / 'tkgm-ac').is_file():
             return False
+        self.login_status = open_site('platform', cli=self.cli)
+        return self.login_status == 'READY'
+
+    def ask_tkgm(self, *args):
+        """A question to TKGM through the extension. A closed session is reopened by the login app when that is allowed: a TKGM session lasts about
+        an hour, so a long run meets this more than once; a refusal, or a session that closes again at once, ends it."""
         try:
-            done = subprocess.run([str(app), 'platform'], capture_output=True, text=True, timeout=self.LOGIN_WAIT)
-            self.login_status = (done.stderr.strip().splitlines() or ['NO_RESULT'])[-1]
-            return done.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            self.login_status = 'APP_ERROR'
-            return False
+            return self.command(*args)
+        except ResourceBlocked as closed:
+            if str(closed) != 'tkgm_login_required' or not self.login or self.tkgm_login not in (None, 'READY') \
+                    or self.tkgm_opened and time.monotonic() - self.tkgm_opened < self.TKGM_SESSION:
+                raise
+        self.tkgm_login = open_site('tkgm', cli=self.cli)
+        if self.tkgm_login != 'READY':
+            raise ResourceBlocked('tkgm_login_required')
+        self.tkgm_opened = time.monotonic()
+        return self.command(*args)
 
     def platform(self, path):
         """The platform's answer in TKGM's shape, or None when it has none."""
@@ -115,12 +149,12 @@ class RegionFetcher:
         self.asked['tkgm'] += 1
         if not self.checked:
             if self.cli.is_file():
-                self.command('status')
+                self.ask_tkgm('status')
             else:
                 self.browser = BrowserTkgmFetcher()
             self.checked = True
         if not self.browser:
-            raw = self.command('lookup', path)
+            raw = self.ask_tkgm('lookup', path)
             if raw is not None:
                 try:
                     data = json.loads(raw)

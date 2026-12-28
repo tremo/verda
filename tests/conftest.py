@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 
 import pytest
 
@@ -20,6 +21,23 @@ def test_account(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_desktop_notifications(monkeypatch):
     monkeypatch.setenv('VERDA_NOTIFY', 'off')               # a test must never put a banner on the developer's screen
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch, tmp_path):
+    """A test must never reach the developer's own Chrome, the parcel extension or the login app (28 Dec 2026: one test waited a minute on an
+    open tab of the sit map). A test that needs a browser puts its own fake in place."""
+    def refuse(*args, **kwargs):
+        raise RuntimeError('tests have no browser')
+    monkeypatch.setenv('VERDA_PARCEL_CLI', str(tmp_path / 'no-parcel-cli'))
+    try:
+        from browser_harness import _ipc, admin
+    except ImportError:
+        return
+    monkeypatch.setattr(_ipc, 'connect', refuse)            # every browser command passes here
+    monkeypatch.setattr(admin, 'ensure_daemon', refuse)     # and this one could start Chrome
+    if 'jev_ultrafast.browser' in sys.modules:              # imported earlier, it keeps its own reference
+        monkeypatch.setattr(sys.modules['jev_ultrafast.browser'], 'ensure_daemon', refuse)
 
 
 @pytest.fixture

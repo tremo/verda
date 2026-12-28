@@ -99,14 +99,14 @@ def ring_xy(feature, plane):
     return None
 
 
-def analyse(subject: dict, fetch=fetch_json, sleep=time.sleep, delay=PROBE_DELAY, max_requests=MAX_REQUESTS) -> dict:
+def analyse(subject: dict, fetch=fetch_json, sleep=time.sleep, delay=PROBE_DELAY, max_requests=MAX_REQUESTS, first_candidate=False) -> dict:
     """subject: {'parcel_key': 'ada/parsel', 'neighborhood_id': int, 'ring': [[lon, lat], ...]}"""
     lons = [p[0] for p in subject['ring']]; lats = [p[1] for p in subject['ring']]
     plane = Plane(sum(lons) / len(lons), sum(lats) / len(lats))
     ring = [plane.to_xy(*p[:2]) for p in subject['ring']]
     sign = 1 if _orientation(ring) > 0 else -1
-    ada, parsel = subject['parcel_key'].split('/')
-    own = (ada, parsel, str(subject['neighborhood_id']))
+    own = {(*key.split('/'), str(subject['neighborhood_id']))
+           for key in subject.get('parcel_keys', [subject['parcel_key']])}
     requests = {'n': 0, 'failed_in_a_row': 0}
     probes, edges = [], []
 
@@ -135,7 +135,7 @@ def analyse(subject: dict, fetch=fetch_json, sleep=time.sleep, delay=PROBE_DELAY
             mx, my = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
             (kind, found), where = ask(mx + nx * NEAR_M, my + ny * NEAR_M)
             row = {'edge': index, 't': t, 'offset_m': NEAR_M, 'at': where}
-            if kind == 'parcel' and identity(found) == own:
+            if kind == 'parcel' and identity(found) in own:
                 row['result'] = 'inside_subject'                                      # sampling landed in the parcel itself
             elif kind == 'parcel':
                 other = ring_xy(found, plane)
@@ -155,13 +155,16 @@ def analyse(subject: dict, fetch=fetch_json, sleep=time.sleep, delay=PROBE_DELAY
             for d in FAR_M:
                 (kind, found), where = ask(mx + nx * d, my + ny * d)
                 far = {'edge': index, 't': mid['t'], 'offset_m': d, 'at': where, 'result': 'gap' if kind == 'gap' else 'failed' if kind == 'failed' else 'parcel'}
-                if kind == 'parcel' and identity(found) != own:
+                if kind == 'parcel' and identity(found) not in own:
                     far.update(parcel='/'.join(identity(found)[:2]), neighborhood_id=identity(found)[2])
                     probes.append(far)
                     edge['other_bank'] = {'parcel': far['parcel'], 'within_m': d}
                     break
                 probes.append(far)
         edges.append(edge)
+        if first_candidate and ('other_bank' in edge or any(
+                r['result'] == 'neighbor' and is_road_type(r.get('nitelik')) for r in results)):
+            break
 
     by_edge = {}
     for row in probes:

@@ -92,7 +92,9 @@ def validate_feature(payload, neighborhood, neighborhood_id, ada, parcel) -> dic
     props, geometry = payload.get('properties'), payload.get('geometry')
     if not isinstance(props, dict) or not isinstance(geometry, dict):
         raise ValueError('feature lacks properties or geometry')
-    if not (fold(props.get('mahalleAd')) == fold(neighborhood) and str(props.get('mahalleId')) == str(neighborhood_id)
+    # The national platform's record has no neighbourhood name; its number, which is TKGM's own, must be the asked one either way.
+    named = props.get('source') == 'ucbp' or fold(props.get('mahalleAd')) == fold(neighborhood)
+    if not (named and str(props.get('mahalleId')) == str(neighborhood_id)
             and ada_no(props) == ada and str(props.get('parselNo')) == parcel):
         raise ValueError('returned parcel identity does not match the request')
     ring = (geometry.get('coordinates') or [[]])[0] if geometry.get('type') == 'Polygon' else None

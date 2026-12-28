@@ -267,7 +267,7 @@ def test_road_check_keeps_the_verdict_and_stops_at_a_block(tmp_path):
         if len(seen) == 2:
             raise ResourceBlocked('tkgm_http_403')
         return {'verdict': 'all_edges_numbered_neighbors', 'requests': 9}
-    assert olive.road('latmos', db=db, analyse=analyse) == {'checked': 1, 'stopped': 'tkgm_http_403'}
+    assert olive.road('latmos', db=db, analyse=analyse) == {'checked': 1, 'stopped': 'tkgm_http_403', 'pending_listing_id': '1300000002'}
     assert seen[0]['neighborhood_id'] == 1 and seen[0]['parcel_key'] == '2/3'
     land = json.loads(db.execute("SELECT land FROM region_listings WHERE listing_id='1300000001'").fetchone()[0])
     assert land['road']['verdict'] == 'all_edges_numbered_neighbors'
@@ -351,7 +351,9 @@ def test_tkgm_lease_waits_for_datca_and_never_takes_a_stopped_source(tmp_path):
             pass
 
 
-def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_path):
+def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_path, monkeypatch):
+    lease = olive.tkgm_lease
+    monkeypatch.setattr(olive, 'tkgm_lease', lambda store: lease(store, gap=0))
     store = _agency(tmp_path)
     with store.transaction() as con:
         con.execute("INSERT INTO resources(key, halted) VALUES('sahibinden', 'session_lost')")
@@ -372,7 +374,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     calls.clear()
     out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {}, outlines_=lambda: calls.append('outlines') or {},
                       sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_=lambda o: calls.append('road') or {})
-    assert calls == [] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # only the owner's --resume lifts it
+    assert calls == ['enrich', 'outlines'] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # parcels go on from the platform; only the owner's --resume lifts TKGM's stop
     assert olive.resume_channel('tkgm', path=blocks)['reason'] == 'tkgm_http_403' and olive.channel_blocked(blocks) == {}
 
 
@@ -415,18 +417,21 @@ def test_the_northern_aydin_mountain_districts_are_configured_with_gi():
         assert crit['gi_areas'][district]['verified'] is True
 
 
-def test_a_tkgm_stop_restarts_the_modem_and_the_step_goes_on(tmp_path):
+def test_a_tkgm_stop_restarts_the_modem_and_the_step_goes_on(tmp_path, monkeypatch):
+    lease = olive.tkgm_lease
+    monkeypatch.setattr(olive, 'tkgm_lease', lambda store: lease(store, gap=0))
+    enabled = {'tkgm_modem_reset': {'allowed': True}}
     store = _agency(tmp_path)
     blocks = tmp_path / 'blocks.json'
     answers = iter([{'enriched': 3, 'stopped': 'tkgm_http_403'}, {'enriched': 7, 'stopped': None}])
     resets = []
-    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
+    out = olive.daily('latmos', store, crit=enabled, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
                       outlines_=lambda: {'fetched': 0, 'stopped': None}, sit=lambda: {'checked': 0}, read=lambda: {},
                       rank_=lambda: ([], None), road_cap=0, reset=lambda store: resets.append(1) or {'modem': 'reset', 'probe': 'ok'})
     assert resets == [1] and out['enrich'] == {'enriched': 7, 'stopped': None} and olive.channel_blocked(blocks) == {}
     # a restart after which TKGM still refuses: the channel stops TKGM and waits for the owner
     answers = iter([{'enriched': 0, 'stopped': 'tkgm_http_403'}])
-    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
+    out = olive.daily('latmos', store, crit=enabled, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
                       outlines_=lambda: {}, sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_cap=0,
                       reset=lambda store: {'modem': 'reset', 'probe': 'blocked'})
     assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403' and out['modem'][0]['probe'] == 'blocked'

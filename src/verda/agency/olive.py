@@ -12,6 +12,7 @@ Three steps, each read-only toward the outside:
 A block (TKGM or Open-Meteo saying slow down) stops the step; nothing is tried around it.
 """
 import contextlib
+import fcntl
 import json
 import re
 import time
@@ -79,24 +80,34 @@ def tree_count(kind):
 
 # ---- enrich: TKGM parcel and terrain for listings that have a detail and no land yet ---------------------------------------------------
 
+def parcel_identity(detail, card):
+    attrs = (detail or {}).get('attributes') or {}
+    import hashlib
+    return [(detail or {}).get('neighborhood') or card.get('neighborhood'), attrs.get('ada no'),
+            attrs.get('parsel no'), card.get('area_m2'), hashlib.sha256(((detail or {}).get('description') or '').encode()).hexdigest()]
+
+
 def _parcel_args(detail, card):
     attrs = (detail or {}).get('attributes') or {}
     neighborhood = (detail or {}).get('neighborhood') or ((card or {}).get('neighborhood') or '').split('\n')[-1]
     ada, parsel = str(attrs.get('ada no') or '').strip(), str(attrs.get('parsel no') or '').strip()
+    if re.fullmatch(r'[1-9][0-9]{0,2}(?:\.[0-9]{3})+', parsel) and ada in ('', 'Belirtilmemiş', '-'):
+        parsel = parsel.replace('.', '')
     if not parsel.isdigit() or not neighborhood:
         return None
     return {'neighborhood': neighborhood, 'ada': ada if ada.isdigit() else None, 'parsel': parsel}
 
 
-def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time, limit=None):
+def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time, limit=None, fetch=None):
     """-> {'enriched': n, 'stopped': reason or None}. A listing is done once; it is done again when its detail was read after its land."""
     from verda.agency import regions
     from verda.agency import terrain as terrain_mod
-    from verda.agency.tkgm import BrowserTkgmFetcher, TkgmClient
+    from verda.agency.tkgm import TkgmClient
+    from verda.agency.parcel_bridge import RegionFetcher
     spec = regions.region(region_key)
     db = db or regions.region_db()
     terrain = terrain or terrain_mod.of_ring
-    browser = BrowserTkgmFetcher() if client_for is None else None
+    browser = (fetch or RegionFetcher()) if client_for is None else None
     clients = {}
     def client(town):
         province, district = spec['admin'][town]
@@ -104,7 +115,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
             clients[town] = (client_for or (lambda p, d: TkgmClient(cache_path=Path('.local') / f'regions.tkgm-{d}.json',
                                                                     fetch=browser, province=p, district=d, delay=0.2)))(province, district)
         return clients[town]
-    rows = db.execute('''SELECT listing_id, town, card, detail FROM region_listings WHERE region=? AND gone=0 AND detail IS NOT NULL
+    rows = db.execute('''SELECT listing_id, town, card, detail, land FROM region_listings WHERE region=? AND gone=0 AND detail IS NOT NULL
                          AND (land IS NULL OR land_at < detail_at OR json_extract(land, '$.tkgm') LIKE 'error:ValueError:no single exact%')
                          ORDER BY first_seen''', (region_key,)).fetchall()
     done, stopped = 0, None
@@ -112,6 +123,14 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
         for row in rows[:limit]:
             detail, card = json.loads(row['detail']), json.loads(row['card'] or '{}')
             args = _parcel_args(detail, card)
+            previous = json.loads(row['land'] or '{}')
+            # Preserve reviewed multi-deed/alias evidence while the listing identity is unchanged.
+            review = previous.get('parcel_review') or {}
+            if review.get('matched') and review.get('identity') == parcel_identity(detail, card):
+                db.execute('UPDATE region_listings SET land_at=? WHERE region=? AND listing_id=? AND land IS ?',
+                           (now(), region_key, row['listing_id'], row['land']))
+                done += 1
+                continue
             land = {'checked_at': now()}
             try:
                 if args is None:
@@ -126,6 +145,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
                         found, named = _lookup_by_tkgm_name(tk, args, card)
                         land.update(named)
                     land.update(_land_from(found, terrain))
+                    keep_checks(land, previous)
             except (ResourceBlocked, TransientToolError) as blocked:
                 stopped = str(blocked)
                 break
@@ -139,6 +159,18 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
         if browser is not None:
             browser.close()
     return {'enriched': done, 'waiting': max(0, len(rows) - done), 'stopped': stopped}
+
+
+def keep_checks(land, previous):
+    """What was found out about the ground itself (road, sit, surroundings, crowns) stays while the parcel and its outline are the same; the
+    seller's text is read again. A road verdict costs tens of TKGM requests."""
+    new, old = land.get('ring') or [], previous.get('ring') or []
+    same = new and len(new) == len(old) and all(abs(a - b) <= 1.1e-5 for p, q in zip(new, old) for a, b in zip(p, q))     # early records kept 5 decimals
+    if same and land.get('parcel_url') == previous.get('parcel_url') and land.get('official_area_m2') == previous.get('official_area_m2'):
+        for key in ('road', 'says', 'nearby', 'trees_sat'):
+            if key in previous:
+                land.setdefault(key, previous[key])
+    return land
 
 
 def _lookup(tk, args, card, neighborhood=None):
@@ -338,7 +370,14 @@ def parcel_ring(land, fetch=None, sleep=time.sleep):
         return None
     ident, ada, parcel = found.groups()
     try:
-        payload = (fetch or tkgm.fetch_json)(f'{tkgm.BASE}/parsel/{ident}/{ada}/{parcel}')
+        url = f'{tkgm.BASE}/parsel/{ident}/{ada}/{parcel}'
+        if fetch is None:
+            from contextlib import closing
+            from verda.agency.parcel_bridge import RegionFetcher
+            with closing(RegionFetcher()) as bridge:
+                payload = bridge(url)
+        else:
+            payload = fetch(url)
     except urllib.error.HTTPError as error:
         if error.code in tkgm.RATE_CODES:
             raise ResourceBlocked(f'tkgm_http_{error.code}') from None
@@ -358,10 +397,10 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     neighbour has no road frontage on the cadastre (the owner checked this verdict on the map, Oct 2026); a gap with a parcel across it or
     a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block stops the run."""
     from verda.agency import corridor, regions
-    from verda.agency.tkgm import BrowserTkgmFetcher
+    from verda.agency.parcel_bridge import RegionFetcher
     db = db or regions.region_db()
-    browser = BrowserTkgmFetcher() if analyse is None else None
-    analyse = analyse or (lambda subject: corridor.analyse(subject, fetch=browser, delay=0.3))
+    browser = RegionFetcher() if analyse is None else None
+    analyse = analyse or (lambda subject: corridor.analyse(subject, fetch=browser, delay=5.0, first_candidate=True))
     rows = db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
     if order:                                     # best-ranked first, so a daily cap spends its requests where they matter
         place = {listing_id: i for i, listing_id in enumerate(order)}
@@ -384,7 +423,13 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
                             land.pop('ring')
                             continue
                     key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
-                    found = analyse({'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']})
+                    subject = {'parcel_key': key, 'neighborhood_id': int(ident.group(1)), 'ring': land['ring']}
+                    if land.get('parts'):
+                        subject['parcel_keys'] = [part['parcel_key'] for part in land['parts']]
+                    found = analyse(subject)
+                    if found.get('stopped'):
+                        stopped = found['stopped']
+                        break
             except (ResourceBlocked, SourceBusy, TransientToolError) as blocked:
                 stopped = str(blocked)
                 break
@@ -396,7 +441,7 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     finally:
         if browser is not None:
             browser.close()
-    return {'checked': done, 'stopped': stopped}
+    return {'checked': done, 'stopped': stopped, **({'pending_listing_id': row['listing_id']} if stopped else {})}
 
 
 # ---- what the seller wrote: read for its meaning by the model, every answer carried by a quote from the text ---------------------------
@@ -771,6 +816,18 @@ def resume_channel(resource, *, path=BLOCKS):
     return was
 
 
+def slow_road_run(path):
+    """Is the slow road runner (one TKGM question a minute, the owner's wish of 27 Dec 2026) at work? It holds this lock while it runs."""
+    try:
+        with open(path) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
 def source_state(store, resource):
     """-> None when Datça has the source free; otherwise why not ('halted:...', 'incident:...')."""
     with store.transaction() as con:
@@ -844,27 +901,37 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
             if done.get('modem') != 'reset' or done.get('probe') != 'ok':
                 return result
     def stop(resource, reason):
-        if reason and reason.startswith(('tkgm_http_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
+        if reason and reason.startswith('ucbp_'):
+            return                                   # the platform's own state is not a stop of TKGM
+        if reason and reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
+            own[resource] = {"reason": reason}  # skip subsequent steps in this round too
     if free('sahibinden'):
         result = (scan or (lambda: regions.scan(store, region_key)))()
         out['scan'] = {k: result.get(k) for k in ('details_read', 'details_wanted', 'gone', 'stopped')}
     lease = tkgm_lease(store)
-    if free('tkgm'):
+    # Parcels by number come from the national platform first (parcel_bridge), so they go on while TKGM itself is stopped; the road check cannot.
+    from verda.agency.parcel_bridge import RegionFetcher
+    # While the slow road runner is at work TKGM is left to it: this round asks the platform only, and the runner takes what stays open.
+    slow = slow_road_run(Path(blocks).parent / 'road55.lock')
+    open_ = free('tkgm') and not slow
+    source = RegionFetcher(tkgm=open_, login=True)
+    hold = lease if open_ else contextlib.nullcontext
+    try:
+        with hold():
+            result = tkgm_run(enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH, fetch=source)))
+    except SourceBusy as busy:
+        result = {'enriched': 0, 'stopped': str(busy)}
+    out['enrich'] = result
+    stop('tkgm', result.get('stopped'))
+    if free('tkgm') or not result.get('stopped'):
         try:
-            with lease():
-                result = tkgm_run(enrich_ or (lambda: enrich(region_key, limit=DAILY_ENRICH)))
-        except SourceBusy as busy:
-            result = {'enriched': 0, 'stopped': str(busy)}
-        out['enrich'] = result
-        stop('tkgm', result.get('stopped'))
-    if free('tkgm'):
-        try:
-            with lease():
-                out['outlines'] = tkgm_run(outlines_ or (lambda: outlines(region_key)))
+            with hold():
+                out['outlines'] = tkgm_run(outlines_ or (lambda: outlines(region_key, ring=lambda land: parcel_ring(land, fetch=source))))
         except SourceBusy as busy:
             out['outlines'] = {'fetched': 0, 'stopped': str(busy)}
         stop('tkgm', out['outlines'].get('stopped'))
+    out['parcel_source'] = {**source.asked, 'platform_down': source.platform_down, 'platform_login': source.login_status}
     if free('says'):
         try:
             out['sit'] = {'checked': (sit or (lambda: says.region_check(region_key)))()['checked']}
@@ -887,7 +954,9 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
             out['nearby'] = {'checked': 0, 'error': f'{type(error).__name__}: {str(error)[:80]}'}
         stop('overpass', out['nearby'].get('stopped'))
     rows, _ = (rank_ or (lambda: rank(region_key)))()
-    if free('tkgm') and road_cap != 0:
+    if slow:                                         # two at once would double TKGM's pace
+        out['skipped']['road'] = 'slow_road_run'
+    elif free('tkgm') and road_cap != 0:
         order = [r['listing_id'] for r in rows]
         result = tkgm_run(lambda: (road_ or (lambda o: road(region_key, limit=road_cap, order=o, lease=lease)))(order))
         out['road'] = result
@@ -945,6 +1014,15 @@ def report_text(out):
     road_ = out.get('road') or {}
     if road_:
         lines.append(f"Yol taraması: {road_.get('checked') or 0} parsel" + (f" (durdu: {road_['stopped']})" if road_.get('stopped') else ''))
+    source = out.get('parcel_source') or {}
+    if source.get('ucbp'):
+        lines.append(f"Ulusal platformdan alınan parsel yanıtı: {source['ucbp']}")
+    if source.get('platform_down') == 'UCBP_LOGIN':
+        why = {'mac_locked': 'Mac kilitli olduğu için otomatik giriş yapılamadı', 'daily_limit': 'günlük giriş hakkı dolmuştu',
+               'too_soon': 'az önce başka bir giriş denenmişti'}.get(source.get('platform_login'), f"otomatik giriş olmadı ({source.get('platform_login') or 'denenmedi'})")
+        lines.append(f"Ulusal platform oturumu kapalıydı, {why}; Chrome'da ucbp.tucbs.gov.tr adresine bir kez girmen gerek")
+    elif source.get('platform_down'):
+        lines.append(f"Ulusal platform yanıt vermedi ({source['platform_down']})")
     for resource, why in (out.get('skipped') or {}).items():
         word = SKIP_WORDS.get(resource, resource)
         lines.append(f"{word} kullanılmadı: kanal durdurdu ({why.split(':', 1)[1]}); devam için senin onayın gerek" if why.startswith('channel_stop:')

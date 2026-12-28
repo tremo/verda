@@ -153,15 +153,19 @@ def crowns(image, inside, mpp):
     reach = round(4.0 / mpp)
     out = []
     if len(xs):
-        cy, cx = np.nonzero(canopy & inside)
-        sizes = np.zeros(len(xs))
-        if len(cx):
-            for start in range(0, len(cx), 20000):
-                px, py = cx[start:start + 20000], cy[start:start + 20000]
-                d2 = (px[:, None] - xs[None, :]) ** 2 + (py[:, None] - ys[None, :]) ** 2
-                nearest = d2.argmin(1)
-                ok = d2[np.arange(len(px)), nearest] <= reach * reach
-                np.add.at(sizes, nearest[ok], 1)
+        # Only peaks within reach can own a pixel. Strict comparison preserves
+        # argmin's first-peak tie break without a pixels-by-peaks matrix.
+        best = np.full((h, w), reach * reach + 1, dtype=np.int32)
+        owner = np.full((h, w), -1, dtype=np.int32)
+        for index, (x, y) in enumerate(zip(xs, ys)):
+            left, right = max(0, x - reach), min(w, x + reach + 1)
+            top, bottom = max(0, y - reach), min(h, y + reach + 1)
+            window = np.s_[top:bottom, left:right]
+            d2 = (np.arange(left, right) - x) ** 2 + (np.arange(top, bottom)[:, None] - y) ** 2
+            closer = d2 < best[window]
+            best[window][closer] = d2[closer]
+            owner[window][closer] = index
+        sizes = np.bincount(owner[canopy & inside & (owner >= 0)], minlength=len(xs))
         out = [(int(x), int(y), round(float(s) * mpp * mpp, 1)) for x, y, s in zip(xs, ys, sizes)]
     share = float((canopy & inside).sum()) / max(1, int(inside.sum()))
     return out, share
@@ -239,12 +243,20 @@ def notes(sat, said_quote, area_m2, sale_m2=None):
 
 def count(ring, *, title='', get_tile=tile):
     """Count one parcel. -> (result dict, JPEG bytes)."""
-    image, local, mpp = picture(ring, get_tile=get_tile)
+    zoom = ZOOM
+    try:
+        image, local, mpp = picture(ring, get_tile=get_tile)
+    except ValueError as error:
+        if str(error) != 'parcel_too_large_for_picture':
+            raise
+        # Keep the tile ceiling. One coarser level still resolves the minimum crown diameter.
+        zoom -= 1
+        image, local, mpp = picture(ring, z=zoom, get_tile=get_tile)
     inside = _inside(image.shape[:2], local)
     found, share = crowns(image, inside, mpp)
     large = sum(1 for _, _, a in found if a >= LARGE_CROWN_M2)
     result = {'all': len(found), 'large': large, 'small': len(found) - large, 'canopy': round(share, 3), 'm_per_px': round(mpp, 3),
-              'zoom': ZOOM, 'source': SOURCE, 'method': METHOD}
+              'zoom': zoom, 'source': SOURCE, 'method': METHOD}
     jpeg = draw(image, local, found, title=f'{large} iri (sarı) + {len(found) - large} küçük (mavi) taç  ·  Esri World Imagery  ·  {title}', mpp=mpp)
     return result, jpeg
 
@@ -311,6 +323,8 @@ def run(region_key, store, *, db=None, limit=DAILY_TREES, ids=None, again=False,
                                       source_url=TILE_URL.split('/tile/')[0], position=900, data=jpeg, kind='trees', now=now())
         result.update({'asset': saved['id'], 'date': when(lat, lon), 'at': now(), 'said': said.get('count'), 'deed': deed,
                        'compare': compare(result['large'], said.get('count'), deed), 'note': notes(result, said.get('quote'), area, olive.sale_area(card, land)[0])})
+        if result.get('zoom', ZOOM) < ZOOM:
+            result['note'] = 'Geniş parsel, düşük çözünürlükte tahmin. ' + (result.get('note') or '')
         old = land.get('trees_sat') or {}
         if old.get('review') and old.get('date') == result['date']:      # a look at the same picture still holds after a recount
             result['review'] = old['review']

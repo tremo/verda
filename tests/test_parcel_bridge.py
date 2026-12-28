@@ -1,0 +1,223 @@
+from unittest.mock import Mock
+import pytest
+from verda.agency import parcel_bridge as bridge
+
+
+def setup_bridge(monkeypatch, tmp_path, result, platform=None):
+    cli = tmp_path / 'verda-parsel'
+    cli.touch()
+    monkeypatch.setenv('VERDA_PARCEL_CLI', str(cli))
+    run = Mock(side_effect=lambda command, **_: Mock(returncode=0, stdout='ok') if command[1] == 'status' else result if command[1] == 'lookup'
+               else platform or Mock(returncode=1, stderr='UCBP_LOGIN'))
+    monkeypatch.setattr(bridge.subprocess, 'run', run)
+    monkeypatch.setattr(bridge, 'BrowserTkgmFetcher', Mock())
+    return bridge.RegionFetcher(), run
+
+
+def test_native_lookup(monkeypatch, tmp_path):
+    fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='[{"id":1,"text":"Aydın"}]'))
+    with pytest.raises(ValueError):
+        fetch(bridge.BASE + '/parsel/../../secret')
+    assert fetch(bridge.BASE + '/idariYapi/ilListe')[0]['id'] == 1
+    assert [call.args[0][1:] for call in run.call_args_list] == [['list', 'idariyapi/illiste'], ['status'], ['lookup', 'idariyapi/illiste']]
+    assert fetch.browser is None
+
+
+@pytest.mark.parametrize('reason', ['HTTP_401', 'HTTP_403', 'HTTP_429', 'TKGM_BLOCKED'])
+def test_no_retry_on_block(monkeypatch, tmp_path, reason):
+    fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=1, stderr=reason))
+    with pytest.raises(bridge.ResourceBlocked):
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert fetch.browser is None
+
+
+def test_old_extension(monkeypatch, tmp_path):
+    fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=1, stderr='INVALID_REQUEST'))
+    url = bridge.BASE + '/parsel/37.0000000/28.0000000/'
+    fetch(url)
+    fetch.browser.assert_called_once_with(url)
+    fetch.close()
+    fetch.browser.close.assert_called_once()
+
+
+def test_invalid_data(monkeypatch, tmp_path):
+    fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{}'))
+    with pytest.raises(bridge.TransientToolError):
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+
+
+def test_extension_block_skips_outlines_and_road_in_same_round(tmp_path):
+    from verda.agency import olive
+    from verda.agency.registry import AgencyConfig
+    from verda.agency.store import AgencyStore
+    store = AgencyStore(tmp_path / 'db', AgencyConfig(agents=(), tools=()), supervisor_agent=None)
+    store.initialize()
+    out = olive.daily('latmos', store, blocks=tmp_path / 'blocks.json', report=None,
+                      scan=lambda: {}, enrich_=lambda: {'stopped': 'tkgm_extension_blocked_HTTP_403'},
+                      outlines_=lambda: pytest.fail('unexpected outline request'),
+                      road_=lambda _: pytest.fail('unexpected road request'),
+                      sit=lambda: {'checked': 0}, read=lambda: {}, trees_=lambda: {},
+                      nearby_=lambda: {}, rank_=lambda: ([], None))
+    assert '403' in out['skipped']['tkgm']
+
+
+def test_first_candidate_preserves_verdict_with_fewer_probes():
+    from verda.agency import corridor
+    subject = dict(parcel_key='2/3', neighborhood_id=4,
+                   ring=[[28, 37], [28.001, 37], [28.001, 37.001], [28, 37]])
+    def road(url):
+        return {'properties': dict(adaNo='2', parselNo='4', mahalleId=4, nitelik='Yol')}
+    full = corridor.analyse(subject, fetch=road, delay=0)
+    short = corridor.analyse(subject, fetch=road, delay=0, first_candidate=True)
+    assert full['verdict'] == short['verdict'] == 'corridor_candidate'
+    assert short['requests'] < full['requests']
+    assert short['corridor']['road_parcels'] == ['2/4']
+
+
+def test_quota_reason_is_a_stop(monkeypatch, tmp_path):
+    fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=1, stderr='HTTP_403_QUOTA'))
+    with pytest.raises(bridge.ResourceBlocked, match='HTTP_403_QUOTA'):
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert fetch.browser is None
+
+
+def test_road_reports_interrupted_listing_without_saving_a_verdict(monkeypatch):
+    import sqlite3
+    from verda.agency import olive, corridor
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('create table region_listings(region,listing_id,gone,land,first_seen)')
+    land = '{"tkgm":"found","parcel_url":"/ara/idari/1/2/3","ring":[[28,37],[28,38],[29,37],[28,37]]}'
+    db.execute('insert into region_listings values(?,?,?,?,?)', ('latmos', '42', 0, land, 1))
+    def blocked(subject, **options):
+        assert options['delay'] >= 5
+        raise bridge.ResourceBlocked('tkgm_extension_blocked_HTTP_403')
+    monkeypatch.setattr(corridor, 'analyse', blocked)
+    result = olive.road('latmos', db=db)
+    assert result['pending_listing_id'] == '42' and result['checked'] == 0
+    assert db.execute('select land from region_listings').fetchone()[0] == land
+
+
+RECORD = ('{"neighborhoodId":"42516","ada":"0","parcel":"941","area":"12.345,67","propertyType":"İKİ YÜZ AĞAÇLI ZEYTİNLİK","source":"ucbp",'
+          '"geometry":{"type":"Polygon","coordinates":[[[28,37],[28.001,37],[28.001,37.001],[28,37]]]}}')
+
+
+def actions(run):
+    return [call.args[0][1] for call in run.call_args_list]
+
+
+def test_the_platform_answers_a_numbered_parcel_and_tkgm_is_not_asked(monkeypatch, tmp_path):
+    from verda.agency import olive
+    from verda.agency.tkgm import validate_feature
+    fetch, run = setup_bridge(monkeypatch, tmp_path, None, Mock(returncode=0, stdout=RECORD))
+    feature = fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert run.call_args_list[0].args[0][1:] == ['query-ucbp', '42516', '0', '941'] and actions(run) == ['query-ucbp']
+    found = validate_feature(feature, 'Deneme', 42516, '0', '941')
+    assert found['official_area_m2'] == 12345.67 and olive.tree_count(found['property_type']) == 200
+    with pytest.raises(ValueError):
+        validate_feature(feature, 'Deneme', 42517, '0', '941')
+    assert fetch.asked == {'ucbp': 1, 'tkgm': 0}
+
+
+@pytest.mark.parametrize('kind,want', [('ZEYTİNLİK', 'Zeytinlik'), ('185 AĞAÇLI ZEYTİNLİK', '185 Ağaçlı Zeytinlik'), ('İNCİR BAHÇESİ VE BAĞ', 'İncir Bahçesi Ve Bağ'),
+                                       ('KAYIP .ZEYTİNLİK .', 'Kayıp .Zeytinlik .'), ('ILICA (+TARLA)', 'Ilıca (+Tarla)'), (None, None)])
+def test_kinds_are_written_as_tkgm_writes_them(kind, want):
+    assert bridge.title(kind) == want
+
+
+def test_a_silent_platform_is_left_alone_and_tkgm_is_asked(monkeypatch, tmp_path):
+    fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}'))
+    fetch(bridge.BASE + '/parsel/42516/0/941')
+    fetch(bridge.BASE + '/parsel/42516/0/942')
+    assert actions(run) == ['query-ucbp', 'status', 'lookup', 'lookup']
+    fetch.rest_until = 0
+    fetch(bridge.BASE + '/parsel/42516/0/943')
+    assert actions(run)[-2:] == ['query-ucbp', 'lookup']
+
+
+def test_a_parcel_the_platform_does_not_know_is_a_404_without_tkgm(monkeypatch, tmp_path):
+    import urllib.error
+    fetch, run = setup_bridge(monkeypatch, tmp_path, None, Mock(returncode=1, stderr='PARCEL_NOT_FOUND'))
+    with pytest.raises(urllib.error.HTTPError) as error:
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert error.value.code == 404 and actions(run) == ['query-ucbp']
+
+
+def test_a_stopped_tkgm_is_never_asked_and_points_never_go_to_the_platform(monkeypatch, tmp_path):
+    _, run = setup_bridge(monkeypatch, tmp_path, None)
+    fetch = bridge.RegionFetcher(tkgm=False)
+    for path in ('/parsel/42516/0/941', '/parsel/37.0000000/28.0000000/'):
+        with pytest.raises(bridge.ResourceBlocked, match='ucbp_unavailable'):
+            fetch(bridge.BASE + path)
+    assert actions(run) == ['query-ucbp']
+
+
+def test_daily_reads_parcels_from_the_platform_while_tkgm_is_stopped(tmp_path):
+    from verda.agency import olive
+    from verda.agency.registry import AgencyConfig
+    from verda.agency.store import AgencyStore
+    store = AgencyStore(tmp_path / 'db', AgencyConfig(agents=(), tools=()), supervisor_agent=None)
+    store.initialize()
+    def run(enriched):
+        blocks = tmp_path / 'blocks.json'
+        olive.block_channel('tkgm', 'tkgm_extension_blocked_HTTP_403', path=blocks)
+        before = blocks.read_text()
+        out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: enriched, outlines_=lambda: {'fetched': 1, 'stopped': None},
+                          road_=lambda _: pytest.fail('the road check needs TKGM'), sit=lambda: {'checked': 0}, read=lambda: {}, trees_=lambda: {},
+                          nearby_=lambda: {}, rank_=lambda: ([], None))
+        assert blocks.read_text() == before      # the platform's state neither clears nor adds a TKGM stop
+        return out
+    out = run({'enriched': 3, 'stopped': None})
+    assert out['enrich']['enriched'] == 3 and out['outlines']['fetched'] == 1 and '403' in out['skipped']['tkgm']
+    out = run({'enriched': 0, 'stopped': 'ucbp_unavailable:UCBP_HTTP_403'})
+    assert 'outlines' not in out
+    out['parcel_source'] = {'ucbp': 0, 'tkgm': 0, 'platform_down': 'UCBP_LOGIN'}
+    assert 'ucbp.tucbs.gov.tr' in olive.report_text(out)
+
+
+def test_a_reread_listing_keeps_what_was_found_about_the_same_parcel():
+    from verda.agency.olive import keep_checks
+    old = {'parcel_url': 'u', 'ring': [[28, 37]], 'road': {'verdict': 'corridor_candidate'}, 'says': {'at': 1}, 'said': {'road': 'x'}}
+    assert keep_checks({'parcel_url': 'u', 'ring': [[28, 37]]}, old) == {'parcel_url': 'u', 'ring': [[28, 37]], 'road': old['road'], 'says': old['says']}
+    assert 'road' in keep_checks({'parcel_url': 'u', 'ring': [[28.000005, 36.999996]]}, old)      # the same corner, once rounded to 5 decimals
+    for new in ({'parcel_url': 'v', 'ring': [[28, 37]]}, {'parcel_url': 'u', 'ring': [[28, 37.00003]]}, {'parcel_url': 'u', 'ring': [[28, 37]], 'official_area_m2': 5}, {'parcel_url': 'u', 'ring': [[28, 38]]}, {'tkgm': 'not_found'}):
+        assert keep_checks(dict(new), old) == new
+
+
+def login_bridge(monkeypatch, tmp_path, app, **options):
+    """app: what the login app answers (returncode, status). The platform is closed until the app says it is open."""
+    _, run = setup_bridge(monkeypatch, tmp_path, None)
+    (tmp_path / 'tkgm-ac').touch()
+    state = {'open': False}
+    def answer(command, **_):
+        if command[0].endswith('tkgm-ac'):
+            state['open'] = app[0] == 0
+            return Mock(returncode=app[0], stderr=app[1])
+        return Mock(returncode=0, stdout=RECORD) if state['open'] else Mock(returncode=1, stderr='UCBP_LOGIN')
+    run.side_effect = answer
+    return bridge.RegionFetcher(tkgm=False, **options), run
+
+
+def test_a_closed_platform_is_opened_once_by_the_owners_app(monkeypatch, tmp_path):
+    fetch, run = login_bridge(monkeypatch, tmp_path, (0, 'READY'), login=True)
+    assert fetch(bridge.BASE + '/parsel/42516/0/941')['properties']['source'] == 'ucbp'
+    assert actions(run) == ['query-ucbp', 'platform', 'query-ucbp'] and fetch.platform_down is None
+
+
+def test_a_refused_login_is_not_repeated_and_says_why(monkeypatch, tmp_path):
+    from verda.agency import olive
+    fetch, run = login_bridge(monkeypatch, tmp_path, (1, 'mac_locked'), login=True)
+    for _ in range(2):
+        with pytest.raises(bridge.ResourceBlocked, match='UCBP_LOGIN'):
+            fetch(bridge.BASE + '/parsel/42516/0/941')
+        fetch.rest_until = 0
+    assert actions(run).count('platform') == 1
+    text = olive.report_text({'region': 'latmos', 'at': 0, 'parcel_source': {'ucbp': 0, 'platform_down': 'UCBP_LOGIN', 'platform_login': fetch.login_status}})
+    assert 'Mac kilitli' in text and 'ucbp.tucbs.gov.tr' in text
+
+
+def test_only_the_daily_round_may_ask_for_a_login(monkeypatch, tmp_path):
+    fetch, run = login_bridge(monkeypatch, tmp_path, (0, 'READY'))
+    with pytest.raises(bridge.ResourceBlocked):
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert actions(run) == ['query-ucbp']

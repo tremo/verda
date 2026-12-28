@@ -264,7 +264,8 @@ def default_registry(config, store=None):
     handlers = {'policy.screen': screen} if 'policy.screen' in allowed else {}
     if 'tkgm.lookup' in allowed:
         from verda.agency.tkgm import TkgmClient
-        client = TkgmClient(store.path.with_suffix('.tkgm-admin.json') if store else None)
+        from verda.agency.parcel_bridge import RegionFetcher
+        client = TkgmClient(store.path.with_suffix('.tkgm-admin.json') if store else None, fetch=RegionFetcher())
         handlers['tkgm.lookup'] = client.lookup
         if store:
             def tkgm_lookup(args, context):

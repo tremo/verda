@@ -216,6 +216,18 @@ def test_a_refused_login_is_not_repeated_and_says_why(monkeypatch, tmp_path):
     assert 'Mac kilitli' in text and 'ucbp.tucbs.gov.tr' in text
 
 
+def test_a_locked_mac_leaves_parcels_to_the_platform_and_points_to_tkgm(monkeypatch, tmp_path):
+    fetch, run = login_bridge(monkeypatch, tmp_path, (1, 'mac_locked'), login=True)
+    closed, fetch.tkgm = run.side_effect, True
+    run.side_effect = lambda command, **k: Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}') if command[1:2] in (['status'], ['lookup']) else closed(command, **k)
+    with pytest.raises(bridge.ResourceBlocked, match='ucbp_unavailable:UCBP_LOGIN'):
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert fetch.asked['tkgm'] == 0 and 'lookup' not in actions(run)
+    assert fetch(bridge.BASE + '/parsel/37.0000000/28.0000000/')['type'] == 'Feature' and fetch.asked['tkgm'] == 1
+    fetch.login_status = 'daily_limit'                                    # nothing brings the platform back today: TKGM is the fallback
+    assert fetch(bridge.BASE + '/parsel/42516/0/941')['type'] == 'Feature' and fetch.asked['tkgm'] == 2
+
+
 def test_only_the_daily_round_may_ask_for_a_login(monkeypatch, tmp_path):
     fetch, run = login_bridge(monkeypatch, tmp_path, (0, 'READY'))
     with pytest.raises(bridge.ResourceBlocked):

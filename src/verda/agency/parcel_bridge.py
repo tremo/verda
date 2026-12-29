@@ -144,7 +144,10 @@ class RegionFetcher:
             found = self.platform(path)
             if found is not None:
                 return found
-        if not self.tkgm:
+        # A locked Mac is no failure of the platform: the round finishes these parcels there once the Mac is open (commands.region_daily). A
+        # question to TKGM instead met TKGM's stop on 29 Dec 2026 and closed the road check with it. Points are TKGM's alone and go on.
+        waits = '.' not in path and self.platform_down == 'UCBP_LOGIN' and self.login_status == 'mac_locked'
+        if not self.tkgm or waits:
             raise ResourceBlocked('ucbp_unavailable:' + str(self.platform_down))
         self.asked['tkgm'] += 1
         if not self.checked:

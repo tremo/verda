@@ -7,8 +7,9 @@ natural-sit value (facts.extract) and the rule engine does the rest.
 The layer answers only a signed-in citizen, and a citizen signs in through e-Devlet. Verda reads it from a background tab of its own in the
 owner's Chrome, with the sign-in found there. When that has run out (it lasts three hours) the tab presses the ministry's own two buttons,
 "Vatandaş Girişi" and "e-Devlet ile Giriş"; with an open e-Devlet session that is all it takes. When e-Devlet wants the password, the owner's
-login app (tkgm-giris) may be asked, and its own limits decide. No password, code or key passes through this file. While the door stays closed
-the last copy answers, with its date: sit areas change by ministry decision, rarely.
+login app (tkgm-giris) may be asked, and its own limits decide. No password, code or key passes through this file. The one consent form the
+owner said yes to (CONSENT) is approved here; one that differs in anything is left to the owner. While the door stays closed the last copy
+answers, with its date: sit areas change by ministry decision, rarely.
 """
 import functools
 import hashlib
@@ -51,6 +52,21 @@ STATE = """(() => {
   return 'wait';
 })()"""
 PRESS = {'home': 'button.btn-vatandas', 'ministry': 'a#social-edevlet'}        # the ministry's own two buttons; nothing is ever typed
+# What e-Devlet passes to the sit map: identity check, name, contact, address and basic information. The owner was shown this list and decided on
+# 30 Dec 2026 that Verda approves it. The yes covers this form alone: another application, address or list is not approved.
+CONSENT = {'client_id': '71b29141-d942-4e17-af9d-760c0a0431cb', 'redirect_uri': 'https://girisv2.csb.gov.tr/realms/csb/broker/edevlet/endpoint',
+           'scope': 'openid Kimlik-Dogrula;Ad-Soyad;Iletisim-Bilgileri;Adres-Bilgileri;Temel-Bilgileri'}
+APPROVE = """(want => {
+  const base = 'https://giris.turkiye.gov.tr/OAuth2AuthorizationServer/AuthorizationController';
+  const form = document.querySelector('#loginForm'), field = n => form?.querySelector('[name=' + n + ']')?.value;
+  if (location.origin + location.pathname !== base || !form?.querySelector('[name=fromAllowScopePage]')) return 'wait';
+  const button = form.querySelector('button[name=btn][type=submit]'), target = new URL(form.action);
+  if (Object.entries(want).some(([name, value]) => field(name) !== value) || target.origin + target.pathname !== base + '/SaveScope' ||
+      !button || button.innerText.trim() !== 'Onayla' || button.hasAttribute('formaction')) return 'changed';
+  if (document.readyState !== 'complete' || button.disabled || !button.getClientRects().length) return 'wait';
+  button.click();
+  return 'approved';
+})(""" + json.dumps(CONSENT) + ')'
 
 
 class Page:
@@ -93,6 +109,13 @@ class Page:
     def press(self, selector):
         self.js(f'document.querySelector({json.dumps(selector)}).click()')
 
+    def approve(self):
+        """Presses "Onayla" on the form the owner said yes to. -> 'approved', 'changed' (nothing was pressed) or 'wait'."""
+        try:
+            return self.js(APPROVE) or 'wait'
+        except Exception:                            # the page may leave before it answers; it is looked at again
+            return 'wait'
+
     def fetch(self, url, timeout):
         """The page's own request, with the page's own key. -> (status, text)"""
         answer = json.loads(self.js(f"""(async () => {{
@@ -103,15 +126,21 @@ class Page:
 
 
 def sign_in(tab, *, wait=45, sleep=time.sleep, clock=time.monotonic):
-    """Brings the tab to an open sign-in without typing anything. Each button is pressed once; a page that wants the password or the owner's
-    decision is a SignInNeeded."""
+    """Brings the tab to an open sign-in without typing anything. Each button is pressed once, the owner's approved consent form too; a page that
+    wants the password, or a consent the owner has not seen, is a SignInNeeded."""
     pressed, until = set(), clock() + wait
     while clock() < until:
         state = tab.state()
         if state == 'open':
             return
-        if state in ('password', 'consent'):
-            raise SignInNeeded(f'says_{state}_wanted')
+        if state == 'password':
+            raise SignInNeeded('says_password_wanted')
+        if state == 'consent' and state not in pressed:
+            said = tab.approve()
+            if said == 'changed':
+                raise SignInNeeded('says_consent_changed')
+            if said == 'approved':
+                pressed.add(state)
         if state in PRESS and state not in pressed:
             pressed.add(state)
             tab.press(PRESS[state])
@@ -148,7 +177,7 @@ def _get(url, timeout=60, *, login=False, page=Page, ask=None):
         return _read(url, timeout, page)
     except SignInNeeded as closed:
         why = str(closed)
-        if login:
+        if login and why != 'says_consent_changed':  # the login app would meet the same form: no login is spent on it
             from verda.agency.parcel_bridge import open_site
             said = (ask or open_site)('says')
             if said == 'READY':

@@ -193,6 +193,8 @@ def test_a_closed_sit_source_with_a_copy_is_information_not_an_alarm(tmp_path):
 # ---- opening the ministry's map through e-Devlet (a synthetic tab; no browser, no network) ------------------------------------------
 
 import os
+import shutil
+import subprocess
 
 import pytest
 
@@ -208,8 +210,9 @@ class Tab:
     """Stands in for says.Page: shows the given states one after the other (the last one stays) and answers one request."""
     opened = 0
 
-    def __init__(self, states, answer=(200, '{"features": []}')):
+    def __init__(self, states, answer=(200, '{"features": []}'), consent=('approved',)):
         self.states, self.answer, self.pressed, self.asked = list(states), answer, [], []
+        self.consent = list(consent)
 
     def __call__(self):
         return self
@@ -226,6 +229,10 @@ class Tab:
 
     def press(self, selector):
         self.pressed.append(selector)
+
+    def approve(self):
+        self.pressed.append('consent')
+        return self.consent.pop(0) if len(self.consent) > 1 else self.consent[0]
 
     def fetch(self, url, timeout):
         self.asked.append(url)
@@ -247,13 +254,49 @@ def test_an_open_e_devlet_session_needs_only_the_ministrys_two_buttons():
     assert already.pressed == []
 
 
-@pytest.mark.parametrize('states,why', [(['home', 'ministry', 'password'], 'says_password_wanted'), (['home', 'ministry', 'consent'], 'says_consent_wanted'),
+@pytest.mark.parametrize('states,why', [(['home', 'ministry', 'password'], 'says_password_wanted'), (['home', 'ministry', 'consent'], 'says_sign_in_timeout'),
                                         (['home'], 'says_sign_in_timeout'), (['wait'], 'says_sign_in_timeout')])
 def test_a_page_that_wants_the_password_or_a_decision_is_left_to_the_owner(states, why):
     tab = Tab(states)
     with pytest.raises(says.SignInNeeded, match=why):
         says.sign_in(tab, **clock())
     assert len(tab.pressed) == len(set(tab.pressed))                                      # a page that does not move on is not pressed again and again
+
+
+def test_the_owners_approved_consent_form_is_pressed_once_and_another_is_left_to_the_owner():
+    tab = Tab(['home', 'ministry', 'consent', 'consent', 'consent', 'wait', 'open'], consent=['wait', 'approved', 'changed'])
+    says.sign_in(tab, **clock())
+    assert tab.pressed == ['button.btn-vatandas', 'a#social-edevlet', 'consent', 'consent']   # not ready, then pressed; never again after that
+    asked = []
+    says._closed.update(until=0.0)
+    with pytest.raises(says.SignInNeeded, match='^says_consent_changed$'):
+        says._get('u', page=Tab(['consent'], consent=['changed']), login=True, ask=asked.append)
+    assert asked == []                                                                    # no login is spent on a form that waits for the owner
+    says._closed.update(until=0.0)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='needs node')
+def test_only_the_exact_consent_form_is_approved():
+    base = 'https://giris.turkiye.gov.tr/OAuth2AuthorizationServer/AuthorizationController'
+    good = {'url': base, 'action': base + '/SaveScope', 'button': 'Onayla', 'ready': 'complete', **says.CONSENT}
+    cases = [(good, 'approved'), ({**good, 'ready': 'loading'}, 'wait'), ({**good, 'url': base + '/baska'}, 'wait'),
+             ({**good, 'url': 'https://ornek.com/OAuth2AuthorizationServer/AuthorizationController'}, 'wait'),
+             ({**good, 'scope': good['scope'] + ';Saglik-Bilgileri'}, 'changed'), ({**good, 'scope': 'openid Ad-Soyad'}, 'changed'),
+             ({**good, 'client_id': 'baska'}, 'changed'), ({**good, 'redirect_uri': 'https://ornek.com/x'}, 'changed'),
+             ({**good, 'action': 'https://ornek.com/SaveScope'}, 'changed'), ({**good, 'button': 'Reddet'}, 'changed')]
+    page = """const out = [];
+    for (const c of CASES) {
+      let clicks = 0;
+      const button = {innerText: c.button, disabled: false, hasAttribute: () => false, getClientRects: () => [1], click() { clicks++; }};
+      const form = {action: c.action, querySelector: s => s.startsWith('button') ? button : s === '[name=fromAllowScopePage]' ? {} : {value: c[s.slice(6, -1)]}};
+      const u = new URL(c.url), document = {readyState: c.ready, querySelector: s => s === '#loginForm' ? form : null};
+      out.push([new Function('location', 'document', 'return ' + SOURCE)({origin: u.origin, pathname: u.pathname}, document), clicks]);
+    }
+    console.log(JSON.stringify(out));"""
+    page = page.replace('CASES', json.dumps([c for c, _ in cases])).replace('SOURCE', json.dumps(says.APPROVE))
+    done = subprocess.run(['node', '-e', page], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [[want, int(want == 'approved')] for _, want in cases]
 
 
 def test_a_closed_sign_in_is_no_stop_of_the_source_but_a_refusal_is():

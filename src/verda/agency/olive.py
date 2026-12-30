@@ -1059,7 +1059,7 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
 SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
 STEP_WORDS = {'scan': 'ilan taraması', 'enrich': 'yeni parseller', 'outlines': 'parsel sınırları', 'sit': 'sit kontrolü', 'read': 'ilan metinleri', 'trees': 'ağaç sayımı',
               'nearby': 'ocak ve türbin kontrolü', 'rank': 'puanlama', 'road': 'yol kontrolü'}
-SIT_WORDS = {'says_password_wanted': 'e-Devlet oturumu kapalıydı', 'says_consent_wanted': 'e-Devlet bilgi paylaşım onayı istiyor, kararı senin',
+SIT_WORDS = {'says_password_wanted': 'e-Devlet oturumu kapalıydı', 'says_consent_changed': 'e-Devlet’in onay ekranı değişmiş, kararı senin',
              'says_key_refused': 'Bakanlık oturumu kabul etmedi', 'says_sign_in_timeout': 'giriş sayfası açılmadı', 'says_browser_unavailable': 'Chrome’a ulaşılamadı',
              'says_browser_failed': 'Chrome cevap vermedi', 'says_layer_cut_short': 'harita eksik indi', 'says_http_403': 'Bakanlık erişimi reddetti', 'says_http_429': 'Bakanlık yavaşlamamızı istedi'}
 

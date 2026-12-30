@@ -6,6 +6,12 @@ from verda.agency import parcel_bridge as bridge
 POINT = bridge.BASE + '/parsel/37.0000000/28.0000000/'
 
 
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(bridge.RegionFetcher, 'platform_asked', None)
+    monkeypatch.setattr(bridge.RegionFetcher, 'PLATFORM_GAP', 0)
+
+
 def setup_bridge(monkeypatch, tmp_path, result, platform=None):
     cli = tmp_path / 'verda-parsel'
     cli.touch()
@@ -133,8 +139,9 @@ def test_a_silent_platform_is_waited_for_and_tkgm_is_not_asked(monkeypatch, tmp_
     """The owner, 30 Dec 2026: nothing goes to TKGM that the platform can answer, now or in the next round."""
     fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}'), Mock(returncode=1, stderr=reason))
     for parcel in ('941', '942'):
-        with pytest.raises(bridge.TransientToolError, match='ucbp_unavailable:' + reason):
+        with pytest.raises(bridge.TransientToolError, match='ucbp_unavailable:' + reason) as silent:
             fetch(bridge.BASE + '/parsel/42516/0/' + parcel)
+        assert silent.value.retry_after_seconds >= 60
     with pytest.raises(bridge.TransientToolError):
         fetch(bridge.BASE + '/idariYapi/ilListe')
     assert actions(run) == ['query-ucbp'] and fetch.asked['tkgm'] == 0
@@ -148,7 +155,7 @@ def test_a_record_the_platform_does_not_hold_is_asked_at_tkgm(monkeypatch, tmp_p
     assert actions(run) == ['query-ucbp', 'status', 'lookup']
 
 
-@pytest.mark.parametrize('answers,waits,found', [(['UCBP_OFFLINE', None], [60], True), (['UCBP_OFFLINE'] * 3, [60, 300], False), (['UCBP_HTTP_429'], [], False)])
+@pytest.mark.parametrize('answers,waits,found', [(['UCBP_OFFLINE', None], [60], True), (['UCBP_OFFLINE'] * 4, [60, 120, 300], False), (['UCBP_HTTP_429'], [], False)])
 def test_the_round_waits_out_a_silence_but_never_repeats_a_refused_question(monkeypatch, tmp_path, answers, waits, found):
     _, run = setup_bridge(monkeypatch, tmp_path, None)
     left, slept = list(answers), []
@@ -163,6 +170,20 @@ def test_the_round_waits_out_a_silence_but_never_repeats_a_refused_question(monk
         with pytest.raises(bridge.TransientToolError, match='ucbp_unavailable'):
             fetch(bridge.BASE + '/parsel/42516/0/941')
     assert slept == waits and left == [] and fetch.asked['tkgm'] == 0
+
+
+def test_questions_to_the_platform_keep_their_distance_across_fetchers(monkeypatch, tmp_path):
+    _, run = setup_bridge(monkeypatch, tmp_path, None, Mock(returncode=0, stdout=RECORD))
+    monkeypatch.setattr(bridge.RegionFetcher, 'PLATFORM_GAP', 20)
+    clock, slept = [1000.0], []
+    monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+    def sleep(seconds):
+        slept.append(seconds)
+        clock[0] += seconds
+    for pause in (0, 5, 60):
+        clock[0] += pause
+        bridge.RegionFetcher(sleep=sleep)(bridge.BASE + '/parsel/42516/0/941')
+    assert slept == [15] and actions(run) == ['query-ucbp'] * 3
 
 
 def test_a_missing_outline_waits_for_the_platform_and_the_road_check_goes_on(monkeypatch):

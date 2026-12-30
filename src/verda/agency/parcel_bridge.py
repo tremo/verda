@@ -51,7 +51,9 @@ def title(kind):
 
 class RegionFetcher:
     PLATFORM_REST = 600      # seconds the platform is left alone after it gave no answer
-    PAUSES = (60, 300)       # the round's waits before the same question is asked again when the platform was silent (it answered 51 s later on 30 Dec 2026)
+    PLATFORM_GAP = 30        # seconds between two questions: at 10 s it fell silent after 3 answers, at 20 s after 6, at 30 s never in 20 (31 Dec 2026)
+    PAUSES = (60, 120, 300)  # the round's waits before the same question is asked again when the platform was silent all the same
+    platform_asked = None    # when this process last asked it, whichever fetcher did
     RECORD_GAPS = ('UCBP_MISMATCH', 'UCBP_NO_BOUNDARY', 'UCBP_NOT_LISTED')       # these speak about one record, not the source: only TKGM can have it
     TKGM_SESSION = 1800      # a TKGM session that closes again within this time is not reopened: something else is wrong
 
@@ -111,7 +113,12 @@ class RegionFetcher:
         return self.command(*args)
 
     def ask_platform(self, *args):
-        """One question to the platform. -> (answer, None) or (None, reason)"""
+        """One question to the platform, at its pace. -> (answer, None) or (None, reason)"""
+        if RegionFetcher.platform_asked is not None:
+            wait = RegionFetcher.platform_asked + self.PLATFORM_GAP - time.monotonic()
+            if wait > 0:
+                self.sleep(wait)
+        RegionFetcher.platform_asked = time.monotonic()
         try:
             result = subprocess.run([str(self.cli), *args], capture_output=True, text=True, timeout=120)
             if result.returncode:
@@ -163,7 +170,8 @@ class RegionFetcher:
         # 29 Dec 2026 such a question went to TKGM instead, met TKGM's stop and closed the road check with it. Points are TKGM's alone and go on.
         waits = '.' not in path and self.cli.is_file() and self.platform_down not in self.RECORD_GAPS
         if not self.tkgm or waits:
-            raise (TransientToolError if self.tkgm else ResourceBlocked)('ucbp_unavailable:' + str(self.platform_down))
+            why = 'ucbp_unavailable:' + str(self.platform_down)
+            raise TransientToolError(why, self.PAUSES[0]) if self.tkgm else ResourceBlocked(why)       # a single lookup is asked again by the queue
         self.asked['tkgm'] += 1
         if not self.checked:
             if self.cli.is_file():

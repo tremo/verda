@@ -1,7 +1,8 @@
 """Read-only parcel transport. No login material leaves Chrome: a closed session is reopened by the owner's own login app, asked for once.
 
 A parcel asked by number and the administrative lists come from the national geodata platform (ucbp.tucbs.gov.tr) first: the same TKGM record
-under the same numbers. TKGM's own service is asked only when the platform gives no answer. A point (the road check) exists only at TKGM."""
+under the same numbers. TKGM is asked only for what the platform cannot give (the owner, 30 Dec 2026): a point (the road check), or a record the
+platform itself does not hold in full. A platform that is silent or closed for the moment is waited for, never replaced by TKGM."""
 import json
 import os
 from pathlib import Path
@@ -50,9 +51,13 @@ def title(kind):
 
 class RegionFetcher:
     PLATFORM_REST = 600      # seconds the platform is left alone after it gave no answer
+    PAUSES = (60, 300)       # the round's waits before the same question is asked again when the platform was silent (it answered 51 s later on 30 Dec 2026)
+    RECORD_GAPS = ('UCBP_MISMATCH', 'UCBP_NO_BOUNDARY', 'UCBP_NOT_LISTED')       # these speak about one record, not the source: only TKGM can have it
     TKGM_SESSION = 1800      # a TKGM session that closes again within this time is not reopened: something else is wrong
 
-    def __init__(self, tkgm=True, login=False):
+    def __init__(self, tkgm=True, login=False, sleep=time.sleep):
+        self.sleep = sleep
+        self.pauses = self.PAUSES if login else ()     # only the nightly round has the time
         self.login = login                 # may the owner's login app be asked to open a closed session?
         self.login_status = None           # what it said about the platform (asked at most once)
         self.tkgm_login, self.tkgm_opened = None, 0.0
@@ -105,18 +110,28 @@ class RegionFetcher:
         self.tkgm_opened = time.monotonic()
         return self.command(*args)
 
+    def ask_platform(self, *args):
+        """One question to the platform. -> (answer, None) or (None, reason)"""
+        try:
+            result = subprocess.run([str(self.cli), *args], capture_output=True, text=True, timeout=120)
+            if result.returncode:
+                return None, (result.stderr.strip().splitlines() or ['NO_REASON'])[-1]
+            return json.loads(result.stdout), None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None, 'UCBP_BRIDGE'
+
     def platform(self, path):
-        """The platform's answer in TKGM's shape, or None when it has none."""
+        """The platform's answer in TKGM's shape, or None when it has none. Silence is waited out; a refusal (403, 429) is not asked again."""
         if time.monotonic() < self.rest_until or not self.cli.is_file():
             return None
         numbers = re.fullmatch(r'parsel/(\d+)/(\d+)/(\d+)', path)
-        try:
-            result = subprocess.run([str(self.cli), *(('query-ucbp', *numbers.groups()) if numbers else ('list', path))],
-                                    capture_output=True, text=True, timeout=120)
-            reason = (result.stderr.strip().splitlines() or ['NO_REASON'])[-1] if result.returncode else None
-            data = None if reason else json.loads(result.stdout)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            reason, data = 'UCBP_BRIDGE', None
+        question = ('query-ucbp', *numbers.groups()) if numbers else ('list', path)
+        data, reason = self.ask_platform(*question)
+        for pause in self.pauses:
+            if reason != 'UCBP_OFFLINE':
+                break
+            self.sleep(pause)
+            data, reason = self.ask_platform(*question)
         if reason == 'PARCEL_NOT_FOUND':
             self.asked['ucbp'] += 1
             raise urllib.error.HTTPError(BASE + '/' + path, 404, 'Not Found', None, None)
@@ -124,7 +139,7 @@ class RegionFetcher:
             return self.platform(path)
         if reason:
             self.platform_down = reason
-            if reason not in ('UCBP_MISMATCH', 'UCBP_NO_BOUNDARY', 'UCBP_NOT_LISTED'):      # those speak about one record, not the source
+            if reason not in self.RECORD_GAPS:
                 self.rest_until = time.monotonic() + self.PLATFORM_REST
             return None
         self.asked['ucbp'] += 1
@@ -144,11 +159,11 @@ class RegionFetcher:
             found = self.platform(path)
             if found is not None:
                 return found
-        # A locked Mac is no failure of the platform: the round finishes these parcels there once the Mac is open (commands.region_daily). A
-        # question to TKGM instead met TKGM's stop on 29 Dec 2026 and closed the road check with it. Points are TKGM's alone and go on.
-        waits = '.' not in path and self.platform_down == 'UCBP_LOGIN' and self.login_status == 'mac_locked'
+        # A numbered question stays with the platform (the owner, 30 Dec 2026): what it did not answer now is asked there in the next round. On
+        # 29 Dec 2026 such a question went to TKGM instead, met TKGM's stop and closed the road check with it. Points are TKGM's alone and go on.
+        waits = '.' not in path and self.cli.is_file() and self.platform_down not in self.RECORD_GAPS
         if not self.tkgm or waits:
-            raise ResourceBlocked('ucbp_unavailable:' + str(self.platform_down))
+            raise (TransientToolError if self.tkgm else ResourceBlocked)('ucbp_unavailable:' + str(self.platform_down))
         self.asked['tkgm'] += 1
         if not self.checked:
             if self.cli.is_file():

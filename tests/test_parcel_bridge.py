@@ -3,6 +3,9 @@ import pytest
 from verda.agency import parcel_bridge as bridge
 
 
+POINT = bridge.BASE + '/parsel/37.0000000/28.0000000/'
+
+
 def setup_bridge(monkeypatch, tmp_path, result, platform=None):
     cli = tmp_path / 'verda-parsel'
     cli.touch()
@@ -15,11 +18,11 @@ def setup_bridge(monkeypatch, tmp_path, result, platform=None):
 
 
 def test_native_lookup(monkeypatch, tmp_path):
-    fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='[{"id":1,"text":"Aydın"}]'))
+    fetch, run = setup_bridge(monkeypatch, tmp_path, None, Mock(returncode=0, stdout='[{"id":1,"text":"Aydın"}]'))
     with pytest.raises(ValueError):
         fetch(bridge.BASE + '/parsel/../../secret')
     assert fetch(bridge.BASE + '/idariYapi/ilListe')[0]['id'] == 1
-    assert [call.args[0][1:] for call in run.call_args_list] == [['list', 'idariyapi/illiste'], ['status'], ['lookup', 'idariyapi/illiste']]
+    assert [call.args[0][1:] for call in run.call_args_list] == [['list', 'idariyapi/illiste']]
     assert fetch.browser is None
 
 
@@ -27,7 +30,7 @@ def test_native_lookup(monkeypatch, tmp_path):
 def test_no_retry_on_block(monkeypatch, tmp_path, reason):
     fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=1, stderr=reason))
     with pytest.raises(bridge.ResourceBlocked):
-        fetch(bridge.BASE + '/parsel/42516/0/941')
+        fetch(POINT)
     assert fetch.browser is None
 
 
@@ -42,8 +45,8 @@ def test_old_extension(monkeypatch, tmp_path):
 
 def test_invalid_data(monkeypatch, tmp_path):
     fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{}'))
-    with pytest.raises(bridge.TransientToolError):
-        fetch(bridge.BASE + '/parsel/42516/0/941')
+    with pytest.raises(bridge.TransientToolError, match='invalid_parcel_payload'):
+        fetch(POINT)
 
 
 def test_extension_block_skips_outlines_and_road_in_same_round(tmp_path):
@@ -77,7 +80,7 @@ def test_first_candidate_preserves_verdict_with_fewer_probes():
 def test_quota_reason_is_a_stop(monkeypatch, tmp_path):
     fetch, _ = setup_bridge(monkeypatch, tmp_path, Mock(returncode=1, stderr='HTTP_403_QUOTA'))
     with pytest.raises(bridge.ResourceBlocked, match='HTTP_403_QUOTA'):
-        fetch(bridge.BASE + '/parsel/42516/0/941')
+        fetch(POINT)
     assert fetch.browser is None
 
 
@@ -125,14 +128,56 @@ def test_kinds_are_written_as_tkgm_writes_them(kind, want):
     assert bridge.title(kind) == want
 
 
-def test_a_silent_platform_is_left_alone_and_tkgm_is_asked(monkeypatch, tmp_path):
-    fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}'))
-    fetch(bridge.BASE + '/parsel/42516/0/941')
-    fetch(bridge.BASE + '/parsel/42516/0/942')
-    assert actions(run) == ['query-ucbp', 'status', 'lookup', 'lookup']
-    fetch.rest_until = 0
-    fetch(bridge.BASE + '/parsel/42516/0/943')
-    assert actions(run)[-2:] == ['query-ucbp', 'lookup']
+@pytest.mark.parametrize('reason', ['UCBP_LOGIN', 'UCBP_OFFLINE', 'UCBP_HTTP_403', 'UCBP_BLOCKED'])
+def test_a_silent_platform_is_waited_for_and_tkgm_is_not_asked(monkeypatch, tmp_path, reason):
+    """The owner, 30 Dec 2026: nothing goes to TKGM that the platform can answer, now or in the next round."""
+    fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}'), Mock(returncode=1, stderr=reason))
+    for parcel in ('941', '942'):
+        with pytest.raises(bridge.TransientToolError, match='ucbp_unavailable:' + reason):
+            fetch(bridge.BASE + '/parsel/42516/0/' + parcel)
+    with pytest.raises(bridge.TransientToolError):
+        fetch(bridge.BASE + '/idariYapi/ilListe')
+    assert actions(run) == ['query-ucbp'] and fetch.asked['tkgm'] == 0
+    assert fetch(POINT)['type'] == 'Feature' and fetch.asked['tkgm'] == 1             # a point has no other source
+
+
+@pytest.mark.parametrize('reason', bridge.RegionFetcher.RECORD_GAPS)
+def test_a_record_the_platform_does_not_hold_is_asked_at_tkgm(monkeypatch, tmp_path, reason):
+    fetch, run = setup_bridge(monkeypatch, tmp_path, Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}'), Mock(returncode=1, stderr=reason))
+    assert fetch(bridge.BASE + '/parsel/42516/0/941')['type'] == 'Feature'
+    assert actions(run) == ['query-ucbp', 'status', 'lookup']
+
+
+@pytest.mark.parametrize('answers,waits,found', [(['UCBP_OFFLINE', None], [60], True), (['UCBP_OFFLINE'] * 3, [60, 300], False), (['UCBP_HTTP_429'], [], False)])
+def test_the_round_waits_out_a_silence_but_never_repeats_a_refused_question(monkeypatch, tmp_path, answers, waits, found):
+    _, run = setup_bridge(monkeypatch, tmp_path, None)
+    left, slept = list(answers), []
+    def answer(command, **_):
+        reason = left.pop(0)
+        return Mock(returncode=1, stderr=reason) if reason else Mock(returncode=0, stdout=RECORD)
+    run.side_effect = answer
+    fetch = bridge.RegionFetcher(login=True, sleep=slept.append)
+    if found:
+        assert fetch(bridge.BASE + '/parsel/42516/0/941')['properties']['source'] == 'ucbp'
+    else:
+        with pytest.raises(bridge.TransientToolError, match='ucbp_unavailable'):
+            fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert slept == waits and left == [] and fetch.asked['tkgm'] == 0
+
+
+def test_a_missing_outline_waits_for_the_platform_and_the_road_check_goes_on(monkeypatch):
+    import json, sqlite3
+    from verda.agency import olive, corridor
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('create table region_listings(region,listing_id,gone,land,first_seen)')
+    ring = [[28, 37], [28, 38], [29, 37], [28, 37]]
+    for listing, land in (('41', {}), ('42', {'ring': ring})):
+        db.execute('insert into region_listings values(?,?,?,?,?)', ('latmos', listing, 0, json.dumps({'tkgm': 'found', 'parcel_url': '/ara/idari/1/2/3', **land}), int(listing)))
+    def silent(land, fetch=None):
+        raise bridge.TransientToolError('ucbp_unavailable:UCBP_OFFLINE')
+    monkeypatch.setattr(corridor, 'frontage', lambda subject, ask, **_: {'verdict': 'inconclusive', 'requests': 1})
+    assert olive.road('latmos', db=db, ring=silent) == {'checked': 1, 'stopped': None}
 
 
 def test_a_parcel_the_platform_does_not_know_is_a_404_without_tkgm(monkeypatch, tmp_path):
@@ -220,12 +265,14 @@ def test_a_locked_mac_leaves_parcels_to_the_platform_and_points_to_tkgm(monkeypa
     fetch, run = login_bridge(monkeypatch, tmp_path, (1, 'mac_locked'), login=True)
     closed, fetch.tkgm = run.side_effect, True
     run.side_effect = lambda command, **k: Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}') if command[1:2] in (['status'], ['lookup']) else closed(command, **k)
-    with pytest.raises(bridge.ResourceBlocked, match='ucbp_unavailable:UCBP_LOGIN'):
+    with pytest.raises(bridge.TransientToolError, match='ucbp_unavailable:UCBP_LOGIN'):
         fetch(bridge.BASE + '/parsel/42516/0/941')
     assert fetch.asked['tkgm'] == 0 and 'lookup' not in actions(run)
     assert fetch(bridge.BASE + '/parsel/37.0000000/28.0000000/')['type'] == 'Feature' and fetch.asked['tkgm'] == 1
-    fetch.login_status = 'daily_limit'                                    # nothing brings the platform back today: TKGM is the fallback
-    assert fetch(bridge.BASE + '/parsel/42516/0/941')['type'] == 'Feature' and fetch.asked['tkgm'] == 2
+    fetch.login_status = 'daily_limit'                                    # nothing brings the platform back today: the parcel waits for tomorrow
+    with pytest.raises(bridge.TransientToolError):
+        fetch(bridge.BASE + '/parsel/42516/0/941')
+    assert fetch.asked['tkgm'] == 1
 
 
 def test_only_the_daily_round_may_ask_for_a_login(monkeypatch, tmp_path):
@@ -247,9 +294,6 @@ def tkgm_bridge(monkeypatch, tmp_path, app, closed_for=1):
         return Mock(returncode=1, stderr='AUTH_REQUIRED') if state['closed'] > 0 else Mock(returncode=0, stdout='{"type":"Feature","properties":{"adaNo":"0"}}')
     run.side_effect = answer
     return run, state
-
-
-POINT = bridge.BASE + '/parsel/37.0000000/28.0000000/'
 
 
 def test_a_closed_tkgm_session_is_reopened_by_the_owners_app_and_the_question_asked_again(monkeypatch, tmp_path):

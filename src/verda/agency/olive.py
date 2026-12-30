@@ -457,7 +457,12 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
                 break
             try:
                 if not land.get('ring'):
-                    land['ring'] = ring(land, fetch=browser) if browser is not None else ring(land)
+                    try:
+                        land['ring'] = ring(land, fetch=browser) if browser is not None else ring(land)
+                    except (ResourceBlocked, TransientToolError) as silent:
+                        if not str(silent).startswith('ucbp_'):
+                            raise
+                        continue                     # its outline waits for ucbp.tucbs.gov.tr; the other parcels need only points
                     if not land['ring']:
                         continue
                 key = land.get('parcel_key') or f'{ident.group(2)}/{ident.group(3)}'      # the first records kept only the address
@@ -1112,7 +1117,7 @@ def report_text(out):
         lines.append(f"Parsel portalında (ucbp.tucbs.gov.tr) oturum kapalıydı, {login_words(source.get('platform_login'))}; "
                      + ("Mac'i açınca kendiliğinden girip kalanı tamamlayacak" if waits else "Chrome'da o adrese bir kez girmen gerek"))
     elif source.get('platform_down'):
-        lines.append(f"Parsel portalı (ucbp.tucbs.gov.tr) yanıt vermedi ({source['platform_down']})")
+        lines.append(f"Parsel portalı (ucbp.tucbs.gov.tr) yanıt vermedi ({source['platform_down']}); kalan parseller sonraki turda yine oradan sorulacak")
     for resource, why in (out.get('skipped') or {}).items():
         word = SKIP_WORDS.get(resource, resource)
         if why == 'slow_road_run':

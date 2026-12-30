@@ -51,7 +51,7 @@ def title(kind):
 
 class RegionFetcher:
     PLATFORM_REST = 600      # seconds the platform is left alone after it gave no answer
-    PLATFORM_GAP = 20        # seconds between two questions: at 10 s it fell silent for about a minute after every two or three answers (30 Dec 2026)
+    PLATFORM_GAP = 30        # seconds between two questions: at 10 s it fell silent after 3 answers, at 20 s after 6, at 30 s never in 20 (31 Dec 2026)
     PAUSES = (60, 120, 300)  # the round's waits before the same question is asked again when the platform was silent all the same
     platform_asked = None    # when this process last asked it, whichever fetcher did
     RECORD_GAPS = ('UCBP_MISMATCH', 'UCBP_NO_BOUNDARY', 'UCBP_NOT_LISTED')       # these speak about one record, not the source: only TKGM can have it

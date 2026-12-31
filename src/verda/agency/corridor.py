@@ -192,60 +192,146 @@ def analyse(subject: dict, fetch=fetch_json, sleep=time.sleep, delay=PROBE_DELAY
                      if corridor else 'Boş yanıt yol kanıtı değildir; kanıt bulunamadı ≠ yol yok.')}
 
 
-PARCEL_CAP = 60           # real questions for one parcel at most; what stays unasked is written as such
+PARCEL_CAP = 20           # questions for one parcel at most: in 176 recorded checks none that found an answer this way needed more than 11
 WELL_INSIDE_M = 1.0       # stored outlines are rounded to about a metre
+BANK_M = (15, 40, 25, 8)  # across a gap: most roads are under 15 m wide, so one question usually finds the other bank
 
 
 class _CapReached(Exception):
     pass
 
 
-class _Known:
-    """Stands before `fetch`. TKGM gives a neighbour's whole outline with each answer, so a point well inside a neighbour already seen is answered
-    from that outline instead of being asked."""
-
-    def __init__(self, fetch, cap):
-        self.fetch, self.cap, self.seen, self.asked, self.points = fetch, cap, [], 0, 0
-
-    def __call__(self, url):
-        lat, lon = map(float, url.rstrip('/').split('/')[-2:])
-        for ring, feature in self.seen:
-            if _well_inside(lon, lat, ring):
-                self.points += 1
-                return feature
-        if self.asked >= self.cap:
-            raise _CapReached
-        self.points += 1
-        self.asked += 1
-        feature = self.fetch(url)
-        shape = (feature.get('geometry') or {}) if identity(feature) else {}
-        if shape.get('type') == 'Polygon' and len(shape.get('coordinates') or []) == 1:      # an outline with holes or parts is not trusted for this
-            self.seen.append(([p[:2] for p in shape['coordinates'][0]], feature))
-        return feature
+def _rings(feature):
+    """Every ring of the outline, as polygons of [outer, hole, ...]: a forest parcel comes with dozens of holes, some with several parts."""
+    shape = feature.get('geometry') or {}
+    polygons = {'Polygon': lambda c: [c], 'MultiPolygon': lambda c: c}.get(shape.get('type'), lambda c: [])(shape.get('coordinates') or [])
+    return [[[p[:2] for p in ring] for ring in polygon] for polygon in polygons if polygon]
 
 
-def _well_inside(lon, lat, ring):
+def _inside(lon, lat, ring):
     inside = False
     for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
         if (y1 > lat) != (y2 > lat) and lon < (x2 - x1) * (lat - y1) / (y2 - y1) + x1:
             inside = not inside
-    if not inside:
-        return False
-    plane = Plane(lon, lat)
-    return dist_to_ring((0, 0), [plane.to_xy(*p) for p in ring]) >= WELL_INSIDE_M
+    return inside
+
+
+def _covers(feature, lon, lat):
+    """Is the point in this parcel, at least WELL_INSIDE_M from its every boundary?"""
+    for outer, *holes in _rings(feature):
+        if _inside(lon, lat, outer) and not any(_inside(lon, lat, hole) for hole in holes):
+            plane = Plane(lon, lat)
+            return all(dist_to_ring((0, 0), [plane.to_xy(*p) for p in ring]) >= WELL_INSIDE_M for ring in (outer, *holes))
+    return False
+
+
+class _Questions:
+    """The answers for one parcel. TKGM gives a neighbour's whole outline with each answer, so a point well inside a parcel already seen is not asked."""
+
+    def __init__(self, fetch, cap):
+        self.fetch, self.cap, self.seen, self.asked, self.failed, self.in_a_row = fetch, cap, [], 0, 0, 0
+
+    def known(self, lon, lat):
+        return next((feature for feature in self.seen if _covers(feature, lon, lat)), None)
+
+    def __call__(self, lon, lat):
+        """('parcel', feature) | ('gap', None) | ('failed', reason)"""
+        feature = self.known(lon, lat)
+        if feature is not None:
+            return 'parcel', feature
+        if self.asked >= self.cap or self.in_a_row >= MAX_FAILURES_IN_A_ROW:
+            raise _CapReached
+        self.asked += 1
+        kind, found = probe(self.fetch, lon, lat)
+        self.in_a_row = self.in_a_row + 1 if kind == 'failed' else 0
+        self.failed += kind == 'failed'
+        if kind == 'parcel':
+            self.seen.append(found)
+        return kind, found
 
 
 def frontage(subject, fetch, cap=PARCEL_CAP):
-    """`analyse` with the fewest questions: a known neighbour is not asked twice and the first road candidate ends the run. The pace is the business of
-    `fetch`. 'requests' counts the questions really asked."""
-    limit = 10 ** 6
-    while True:
-        ask = _Known(fetch, cap)
-        try:
-            found = analyse(subject, fetch=ask, sleep=lambda _: None, delay=0, max_requests=limit, first_candidate=True)
-            return {**found, 'requests': ask.asked}
-        except _CapReached:
-            limit = ask.points      # once more up to the same point: the rest is written as not asked
+    """The verdict of `analyse`, by the same points and the same rules, with the fewest questions. The next point is the middle of the longest stretch of
+    boundary nothing is known about; a neighbour's outline answers for all the points it covers; a gap is looked into at once, and the first road
+    candidate ends the run. The pace is the business of `fetch`. 'requests' counts the questions put to it."""
+    lons = [p[0] for p in subject['ring']]; lats = [p[1] for p in subject['ring']]
+    plane = Plane(sum(lons) / len(lons), sum(lats) / len(lats))
+    ring = [plane.to_xy(*p[:2]) for p in subject['ring']]
+    sign = 1 if _orientation(ring) > 0 else -1
+    own = {(*key.split('/'), str(subject['neighborhood_id'])) for key in subject.get('parcel_keys', [subject['parcel_key']])}
+    edges, points = {}, []                                       # points: (edge, t) in the order of the boundary
+    for index, (a, b) in enumerate(zip(ring, ring[1:])):
+        length = math.dist(a, b)
+        if length >= 2:
+            edges[index] = (a, b, length, (0.5,) if length < 15 else (0.25, 0.5, 0.75))
+            points += [(index, t) for t in edges[index][3]]
+    ask, results, road_parcels, corridor = _Questions(fetch, cap), {}, {}, None
+
+    def outside(index, t, metres):
+        a, b, length, _ = edges[index]
+        nx, ny = sign * (b[1] - a[1]) / length, -sign * (b[0] - a[0]) / length      # outward unit normal
+        return plane.to_lonlat(a[0] + (b[0] - a[0]) * t + nx * metres, a[1] + (b[1] - a[1]) * t + ny * metres)
+
+    def write(point, kind, found):
+        if kind == 'parcel' and identity(found) not in own:
+            a, b = edges[point[0]][:2]
+            outlines = [[plane.to_xy(*p) for p in r] for polygon in _rings(found) for r in polygon]
+            touches = not outlines or max(shared_length(a, b, r) for r in outlines) >= 1
+            kind = 'neighbor' if touches else 'thin_gap'
+            if touches and is_road_type((found.get('properties') or {}).get('nitelik')):
+                road_parcels.setdefault('/'.join(identity(found)[:2]), point[0])
+        elif kind == 'parcel':
+            kind = 'inside_subject'
+        results[point] = kind
+
+    def look(point):
+        write(point, *ask(*outside(*point, NEAR_M)))
+        for other in points:                                     # what the outlines seen so far already say
+            if other not in results and (feature := ask.known(*outside(*other, NEAR_M))) is not None:
+                write(other, 'parcel', feature)
+
+    def middle_of_the_unknown():
+        start = next((i for i, p in enumerate(points) if p in results), 0)
+        stretches = [[]]
+        for point in points[start:] + points[:start]:
+            if point in results:
+                stretches.append([])
+            else:
+                stretches[-1].append(point)
+        longest = max(stretches, key=lambda s: sum(edges[i][2] / len(edges[i][3]) for i, _ in s))
+        return longest[len(longest) // 2]
+
+    try:
+        while len(results) < len(points) and not road_parcels and not corridor:
+            index, t = middle_of_the_unknown()
+            look((index, t))
+            ts = edges[index][3]
+            enough = min(2, len(ts))
+            gaps = lambda: sum(results.get((index, u)) == 'gap' for u in ts)
+            if results[index, t] != 'gap':
+                continue
+            for u in ts:                                         # one empty answer is not a stretch
+                if gaps() < enough and (index, u) not in results:
+                    look((index, u))
+            if gaps() < enough or road_parcels:
+                continue
+            for metres in BANK_M:
+                kind, found = ask(*outside(index, ts[len(ts) // 2], metres))
+                if kind == 'parcel' and identity(found) not in own:
+                    corridor = {'edges': [index], 'other_bank': ['/'.join(identity(found)[:2])]}
+                    break
+    except _CapReached:
+        pass                                                     # the rest stays unasked, so the parcel stays unknown
+    if road_parcels:
+        corridor = {'edges': sorted(set(road_parcels.values())), 'other_bank': [], 'road_parcels': sorted(road_parcels)}
+    if corridor:
+        verdict = 'corridor_candidate'
+    elif points and len(results) == len(points) and set(results.values()) <= {'neighbor', 'inside_subject'}:
+        verdict = 'all_edges_numbered_neighbors'
+    else:
+        verdict = 'inconclusive'
+    return {'parcel_key': subject['parcel_key'], 'verdict': verdict, 'requests': ask.asked, 'failed_probes': ask.failed, 'corridor': corridor,
+            **({'stopped': 'repeated_failures'} if ask.in_a_row >= MAX_FAILURES_IN_A_ROW else {})}
 
 
 def listing_corridor(store, args, *, mode, fetch=fetch_json, sleep=time.sleep):

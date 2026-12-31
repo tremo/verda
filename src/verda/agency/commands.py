@@ -365,7 +365,8 @@ def run(args):
 
 def region_daily(store, args, *, folder=Path('.local')):
     """One round of the olive channel. At 03:30 the Mac is locked and nobody can sign in, so what needed a login is done by the same process once the Mac
-    is open."""
+    is open. A road check that ran out of the day's TKGM questions goes on in it too, once they are free again. All of it ends well before the next
+    night: launchd starts no second round beside a running one."""
     import fcntl
     from verda.agency import olive
     for resource in args.resume or []:
@@ -389,11 +390,26 @@ def region_daily(store, args, *, folder=Path('.local')):
             print(row, flush=True)
         return result
 
-    if take() and olive.waits_for_login(round_(args.rest)) and not args.no_wait:
+    until = time.time() + 18 * 3600
+    if not take():
+        return 0
+    result = round_(args.rest)
+    if args.no_wait:
+        return 0
+    if olive.waits_for_login(result):
         fcntl.flock(lock, fcntl.LOCK_UN)                          # given back while waiting: a round started by hand is not refused
         print('Giriş isteyen iş Mac açılınca yapılacak.', flush=True)
-        if olive.wait_until_open() and take():
-            round_(True)
+        if not olive.wait_until_open() or not take():
+            return 0
+        result = round_(True)
+    at = None if args.road == 0 else olive.road_goes_on_at(result, until=until)
+    if at:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        print(f"Yol kontrolü {time.strftime('%d.%m %H:%M', time.localtime(at))} sonrası sürecek.", flush=True)
+        if olive.wait_for_questions(at, until=until) and take():
+            result = olive.road_rest(args.region, store, road_cap=olive.DAILY_ROAD if args.road is None else args.road)
+            result.pop('top')
+            print(json.dumps(result, ensure_ascii=False), flush=True)
     return 0
 
 

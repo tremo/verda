@@ -681,3 +681,102 @@ def test_the_days_questions_end_before_tkgm_refuses_and_go_on_the_next_day(tmp_p
 def test_a_full_day_ends_the_road_run_without_stopping_the_channel(tmp_path, monkeypatch):
     out = _round(tmp_path, monkeypatch, road_=lambda order: {'checked': 2, 'stopped': 'tkgm_day_full'})
     assert out['road']['checked'] == 2 and olive.channel_blocked(tmp_path / 'blocks.json') == {}
+
+
+def test_a_run_at_yesterdays_hour_waits_a_little_for_yesterdays_questions_to_pass(tmp_path):
+    at, asked = [1e9], []
+    questions, slept = _questions(tmp_path, lambda url: asked.append(at[0]) or {}, at)
+    for n in range(questions.A_DAY):
+        questions(str(n))
+    first = asked[0]
+    assert questions.free_at() == first + 86401
+    at[0] = first + 86400 - 600                                                             # ten minutes early: it waits instead of losing the night
+    for n in range(questions.A_DAY):
+        questions('new' + str(n))
+    assert len(asked) == 2 * questions.A_DAY
+    for i, t in enumerate(asked):                                                           # never more than A_DAY in any 24 hours, never closer than GAP
+        assert sum(t - 86400 < other <= t for other in asked) <= questions.A_DAY
+        assert not i or t - asked[i - 1] >= questions.GAP
+    with pytest.raises(ResourceBlocked, match='tkgm_day_full'):
+        questions('one more')
+
+
+def test_a_listing_off_the_list_costs_tkgm_no_question(tmp_path):
+    rows = []
+    for n in range(1, 6):
+        row = _row()
+        row['listing_id'] = f'130000000{n}'
+        row['land'].pop('road')
+        row['land']['ring'] = [[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]
+        row['land']['parcel_key'] = f'2/{n}'
+        rows.append(row)
+    db = _store(tmp_path, rows)
+    for n in (2, 4):                                                                        # share sales; the owner shortlisted the second one
+        db.execute('UPDATE region_listings SET score=? WHERE listing_id=?', (json.dumps({'excluded': 'elendi: hisseli satış'}), f'130000000{n}'))
+    db.execute('UPDATE region_listings SET score=? WHERE listing_id=?', (json.dumps({'excluded': None}), '1300000001'))
+    for n, decision in ((3, 'excluded'), (4, 'shortlist')):
+        db.execute('INSERT INTO region_decisions(region, listing_id, decision, at, recorded_at) VALUES(?,?,?,?,?)', ('latmos', f'130000000{n}', decision, 'x', 'x'))
+    db.commit()
+    seen = []
+    result = olive.road('latmos', db=db, analyse=lambda subject: seen.append(subject['parcel_key']) or {'verdict': 'corridor_candidate'})
+    assert seen == ['2/1', '2/4', '2/5'] and result == {'checked': 3, 'stopped': None}
+
+
+def test_only_a_full_day_that_ends_before_the_next_night_is_waited_for():
+    full = {'road': {'stopped': 'tkgm_day_full', 'free_at': 500.0}}
+    assert olive.road_goes_on_at(full, until=1000, now=lambda: 100) == 500
+    assert olive.road_goes_on_at(full, until=1000, now=lambda: 600) == 600
+    assert olive.road_goes_on_at(full, until=400, now=lambda: 100) is None
+    assert olive.road_goes_on_at({'road': {'stopped': 'tkgm_http_403', 'free_at': 500.0}}, until=1000, now=lambda: 100) is None
+    assert olive.road_goes_on_at({}, until=1000, now=lambda: 100) is None
+    clock, left = [100.0], []
+    wait = lambda until: olive.wait_for_questions(500, until=until, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0],
+                                                  opened=lambda hours: left.append(hours) or True)
+    assert wait(4100) is True and clock[0] == 500 and left == [1.0]
+    assert wait(400) is False and left == [1.0]
+
+
+def test_the_same_process_goes_on_with_the_roads_when_the_questions_are_free(tmp_path, monkeypatch, capsys):
+    from verda.agency import commands
+    did, free_in = [], [3600]
+    monkeypatch.setattr(olive, 'daily', lambda region, store, *, road_cap, later: did.append('round') or
+                        {'top': [], 'road': {'checked': 0, 'stopped': 'tkgm_day_full', 'free_at': time.time() + free_in[0]}})
+    monkeypatch.setattr(olive, 'wait_for_questions', lambda at, *, until: did.append('wait') or True)
+    monkeypatch.setattr(olive, 'road_rest', lambda region, store, *, road_cap: did.append('roads') or {'top': [], 'road': {'checked': 9, 'stopped': None}})
+    args = SimpleNamespace(region='latmos', resume=None, road=None, rest=False, no_wait=False)
+    commands.region_daily(None, args, folder=tmp_path)
+    assert did == ['round', 'wait', 'roads'] and 'sonrası sürecek' in capsys.readouterr().out
+    for change, value in (('no_wait', True), ('road', 0)):
+        did.clear()
+        commands.region_daily(None, SimpleNamespace(**{**vars(args), change: value}), folder=tmp_path)
+        assert did == ['round']
+    did.clear()
+    free_in[0] = 22 * 3600                                                                  # free only the next night: that round takes it
+    commands.region_daily(None, args, folder=tmp_path)
+    assert did == ['round']
+
+
+def test_the_road_part_keeps_to_the_stops_and_records_a_refusal(tmp_path, monkeypatch):
+    store, blocks, report, asked = _agency(tmp_path), tmp_path / 'blocks.json', tmp_path / 'report.json', []
+    def rest(answer):
+        def road_(order):
+            asked.append(order)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return olive.road_rest('latmos', store, road_=road_, rank_=lambda: ([], None), blocks=blocks, report=report)
+    assert rest({'checked': 3, 'stopped': None})['road']['checked'] == 3
+    assert 'yol kontrolünün devamı' in json.loads(report.read_text())['text']
+    assert olive.channel_blocked(blocks) == {}
+    assert rest(RuntimeError('x'))['failed'] and olive.channel_blocked(blocks) == {}
+    assert rest({'checked': 0, 'stopped': 'tkgm_day_full', 'free_at': 0.0}) and olive.channel_blocked(blocks) == {}
+    rest({'checked': 1, 'stopped': 'tkgm_extension_blocked_TKGM_BLOCKED'})
+    assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_extension_blocked_TKGM_BLOCKED'
+    asked.clear()
+    assert rest({'checked': 1, 'stopped': None})['skipped']['tkgm'].startswith('channel_stop:') and asked == []      # only the owner opens it again
+
+
+def test_the_report_names_the_hour_the_road_check_goes_on():
+    at = time.mktime((2027, 1, 1, 12, 18, 0, 0, 0, -1))
+    text = olive.report_text({'region': 'latmos', 'at': 0, 'road': {'checked': 0, 'stopped': 'tkgm_day_full', 'free_at': at}})
+    assert '01.01 12:18 sonrası kaldığı yerden sürer' in text

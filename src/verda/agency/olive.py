@@ -398,8 +398,9 @@ class RoadQuestions:
     """TKGM's point answers for the road check, at a pace it accepts. On 26-28 Dec 2026 TKGM refused three times after 120 to 182 questions within
     about three hours, stayed closed for 10 to 24 hours, and a new IP address did not open it once. So: at most A_DAY questions in 24 hours, GAP seconds
     apart. Every answer is kept in a file for a week, so a parcel left half-way goes on the next day instead of starting again; the files' own
-    times are the count, and they include what the slow runner asked, which keeps its answers in the same place."""
-    A_DAY, GAP, KEEP = 90, 60, 7 * 86400
+    times are the count, and they include what the slow runner asked, which keeps its answers in the same place. On a full day the next question
+    waits up to SLOT seconds for yesterday's to pass out of the 24 hours, so a run at yesterday's hour goes on at yesterday's pace."""
+    A_DAY, GAP, KEEP, SLOT = 90, 60, 7 * 86400, 900
 
     def __init__(self, ask, *, folder=Path('.local/road55-cache'), lease=contextlib.nullcontext, sleep=time.sleep, now=time.time):
         self.ask, self.folder, self.lease, self.sleep, self.now = ask, Path(folder), lease, sleep, now
@@ -407,14 +408,22 @@ class RoadQuestions:
     def asked_at(self):
         return sorted(t for t in (f.stat().st_mtime for f in self.folder.glob('*')) if self.now() - t < 86400)
 
+    def free_at(self):
+        """When the next question may be asked: now, or when the oldest of the last A_DAY is 24 hours old."""
+        times = self.asked_at()
+        return max(self.now(), times[-self.A_DAY] + 86400 + 1) if len(times) >= self.A_DAY else self.now()
+
     def __call__(self, url):
         file = self.folder / hashlib.sha256(url.encode()).hexdigest()
         if file.exists() and self.now() - file.stat().st_mtime < self.KEEP:
             answer = json.loads(file.read_text())
         else:
-            times = self.asked_at()
-            if len(times) >= self.A_DAY:
+            wait = self.free_at() - self.now()
+            if wait > self.SLOT:
                 raise ResourceBlocked('tkgm_day_full')
+            if wait > 0:
+                self.sleep(wait)
+            times = self.asked_at()
             if times:
                 self.sleep(max(0, times[-1] + self.GAP - self.now()))
             with self.lease():                       # one question at a time: between two of ours Datça's tools can have their turn
@@ -435,14 +444,18 @@ class RoadQuestions:
 def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, limit=None, order=None, lease=None, login=False):
     """Cadastral road frontage for every parcel with an outline that has not been checked. A parcel whose every edge touches a numbered
     neighbour has no road frontage on the cadastre (the owner checked this verdict on the map, Oct 2026); a gap with a parcel across it or
-    a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block, or the end of the day's questions, stops the run."""
+    a road-type neighbour is a road candidate; anything else stays unknown. A TKGM block, or the end of the day's questions, stops the run.
+    A listing off the list (a share sale, 1st/2nd degree sit, the owner's "Ele") costs TKGM no question, unless the owner shortlisted it."""
     from verda.agency import corridor, regions
     from verda.agency.parcel_bridge import RegionFetcher
     db = db or regions.region_db()
     browser = RegionFetcher(login=login) if analyse is None else None
     ask = RoadQuestions(browser, lease=lease or contextlib.nullcontext) if browser is not None else None
     analyse = analyse or (lambda subject: corridor.frontage(subject, ask))
-    rows = db.execute('SELECT listing_id, land FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
+    rows = db.execute('SELECT listing_id, land, score FROM region_listings WHERE region=? AND gone=0 AND land IS NOT NULL ORDER BY first_seen', (region_key,)).fetchall()
+    said = regions.decisions(db, region_key)
+    rows = [r for r in rows if said.get(r['listing_id']) == 'shortlist'
+            or said.get(r['listing_id']) != 'excluded' and not json.loads(r['score'] or '{}').get('excluded')]
     if order:                                     # best-ranked first, so the day's questions go where they matter
         place = {listing_id: i for i, listing_id in enumerate(order)}
         rows = sorted(rows, key=lambda r: place.get(r['listing_id'], len(place)))
@@ -486,7 +499,8 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     finally:
         if browser is not None:
             browser.close()
-    return {'checked': done, 'stopped': stopped, **({'pending_listing_id': row['listing_id']} if stopped else {})}
+    return {'checked': done, 'stopped': stopped, **({'pending_listing_id': row['listing_id']} if stopped else {}),
+            **({'free_at': ask.free_at()} if ask is not None and stopped == 'tkgm_day_full' else {})}
 
 
 # ---- what the seller wrote: read for its meaning by the model, every answer carried by a quote from the text ---------------------------
@@ -1039,6 +1053,51 @@ def wait_until_open(*, hours=18, locked=None, idle=None, sleep=time.sleep, now=t
     return False
 
 
+def road_goes_on_at(out, *, until, now=time.time):
+    """-> when the road check of this round can go on, if the day's TKGM questions ended it and they are free again before `until`; else None (the
+    next night's round takes it)."""
+    road_ = out.get('road') or {}
+    at = road_.get('free_at')
+    return max(at, now()) if road_.get('stopped') == 'tkgm_day_full' and at and at < until else None
+
+
+def wait_for_questions(at, *, until, sleep=time.sleep, now=time.time, opened=wait_until_open):
+    """Waits until TKGM's questions are free again, then for an open Mac (TKGM needs a login by then). -> False when `until` came first."""
+    while now() < at:
+        sleep(min(60, at - now()))
+    return now() < until and opened(hours=(until - now()) / 3600)
+
+
+def road_rest(region_key, store, *, road_=None, rank_=None, road_cap=DAILY_ROAD, blocks=BLOCKS, report=REPORT, now=time.time):
+    """The road check alone, for a round whose questions had run out: best-ranked first, scored again after it. The same stops hold as in `daily`."""
+    out = {'region': region_key, 'at': now(), 'skipped': {}, 'road_only': True}
+    ranked = lambda: (rank_ or (lambda: rank(region_key)))()[0]
+    rows = ranked()
+    own = (channel_blocked(blocks).get('tkgm') or {}).get('reason')
+    why = f'channel_stop:{own}' if own else source_state(store, 'tkgm')
+    if why:
+        out['skipped']['tkgm'] = why
+    elif slow_road_run(Path(blocks).parent / 'road55.lock'):
+        out['skipped']['road'] = 'slow_road_run'
+    else:
+        order = [r['listing_id'] for r in rows]
+        try:
+            out['road'] = (road_ or (lambda o: road(region_key, limit=road_cap, order=o, lease=tkgm_lease(store), login=True)))(order)
+        except (ResourceBlocked, SourceBusy) as blocked:
+            out['road'] = {'checked': 0, 'stopped': str(blocked)}
+        except Exception as error:
+            out['failed'] = {'road': f'{type(error).__name__}: {str(error)[:80]}'}
+        reason = (out.get('road') or {}).get('stopped') or ''
+        if reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_')) or any(c in reason for c in ('403', '429', 'captcha')):
+            block_channel('tkgm', reason, path=blocks, now=now)
+        if (out.get('road') or {}).get('checked'):
+            rows = ranked()
+    out['top'] = [line(i, r) for i, r in enumerate(rows[:10], 1)]
+    if report:
+        write_report(out, path=report)
+    return out
+
+
 def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
     """The TKGM outline of found parcels that were stored without one (needed to check the whole parcel for sit). -> summary."""
     from verda.agency import regions
@@ -1088,7 +1147,7 @@ def report_text(out):
     """The round in a few lines for the owner, then the ten best with their links."""
     from verda.agency.parcel_bridge import login_words
     waits = waits_for_login(out) and not out.get('later')
-    lines = [f"Zeytinlik turu ({regions_label(out['region'])}), {time.strftime('%d.%m %H:%M', time.localtime(out['at']))}" + (' · Mac açılınca yapılan kısım' if out.get('later') else '')]
+    lines = [f"Zeytinlik turu ({regions_label(out['region'])}), {time.strftime('%d.%m %H:%M', time.localtime(out['at']))}" + (' · Mac açılınca yapılan kısım' if out.get('later') else ' · yol kontrolünün devamı' if out.get('road_only') else '')]
     scan = out.get('scan') or {}
     if scan:
         lines.append(f"Yeni/değişen ilan detayı: {scan.get('details_read') or 0}" + (f", kalkan ilan: {scan['gone']}" if scan.get('gone') else '')
@@ -1108,7 +1167,7 @@ def report_text(out):
         lines.append(f"Uydudan ağaç sayılan parsel: {out['trees']['counted']}")
     road_ = out.get('road') or {}
     if road_:
-        why = {'tkgm_login_required': 'TKGM oturumu kapalıydı', 'tkgm_day_full': 'bugünkü TKGM soruları bitti, yarın kaldığı yerden sürer'}
+        why = {'tkgm_login_required': 'TKGM oturumu kapalıydı', 'tkgm_day_full': 'günlük TKGM soruları bitti, ' + (time.strftime('%d.%m %H:%M', time.localtime(road_['free_at'])) + ' sonrası' if road_.get('free_at') else 'yarın') + ' kaldığı yerden sürer'}
         lines.append(f"Yol kontrolü: {road_.get('checked') or 0} parsel" + (f" ({why.get(road_['stopped'], 'durdu: ' + road_['stopped'])})" if road_.get('stopped') else ''))
     source = out.get('parcel_source') or {}
     if source.get('ucbp'):

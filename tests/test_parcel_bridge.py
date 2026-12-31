@@ -95,9 +95,10 @@ def test_road_reports_interrupted_listing_without_saving_a_verdict(monkeypatch, 
     from verda.agency import olive, corridor
     db = sqlite3.connect(':memory:')
     db.row_factory = sqlite3.Row
-    db.execute('create table region_listings(region,listing_id,gone,land,first_seen)')
+    db.execute('create table region_listings(region,listing_id,gone,land,first_seen,score)')
+    db.execute('create table region_decisions(region,listing_id,decision)')
     land = '{"tkgm":"found","parcel_url":"/ara/idari/1/2/3","ring":[[28,37],[28,38],[29,37],[28,37]]}'
-    db.execute('insert into region_listings values(?,?,?,?,?)', ('latmos', '42', 0, land, 1))
+    db.execute('insert into region_listings(region,listing_id,gone,land,first_seen) values(?,?,?,?,?)', ('latmos', '42', 0, land, 1))
     def blocked(subject, ask, **options):
         assert isinstance(ask, olive.RoadQuestions) and ask.GAP >= 60 and ask.A_DAY < 120      # TKGM refused after 120 to 182 questions
         raise bridge.ResourceBlocked('tkgm_extension_blocked_HTTP_403')
@@ -191,10 +192,11 @@ def test_a_missing_outline_waits_for_the_platform_and_the_road_check_goes_on(mon
     from verda.agency import olive, corridor
     db = sqlite3.connect(':memory:')
     db.row_factory = sqlite3.Row
-    db.execute('create table region_listings(region,listing_id,gone,land,first_seen)')
+    db.execute('create table region_listings(region,listing_id,gone,land,first_seen,score)')
+    db.execute('create table region_decisions(region,listing_id,decision)')
     ring = [[28, 37], [28, 38], [29, 37], [28, 37]]
     for listing, land in (('41', {}), ('42', {'ring': ring})):
-        db.execute('insert into region_listings values(?,?,?,?,?)', ('latmos', listing, 0, json.dumps({'tkgm': 'found', 'parcel_url': '/ara/idari/1/2/3', **land}), int(listing)))
+        db.execute('insert into region_listings(region,listing_id,gone,land,first_seen) values(?,?,?,?,?)', ('latmos', listing, 0, json.dumps({'tkgm': 'found', 'parcel_url': '/ara/idari/1/2/3', **land}), int(listing)))
     def silent(land, fetch=None):
         raise bridge.TransientToolError('ucbp_unavailable:UCBP_OFFLINE')
     monkeypatch.setattr(corridor, 'frontage', lambda subject, ask, **_: {'verdict': 'inconclusive', 'requests': 1})

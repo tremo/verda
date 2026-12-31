@@ -393,3 +393,48 @@ def test_a_parcel_with_too_many_neighbours_stays_unknown_instead_of_running_on()
     subject, answer = cadastre(road=False)
     found = corridor.frontage(subject, answer, cap=2)
     assert found['verdict'] == 'inconclusive' and found['requests'] == 2
+
+
+def test_a_big_neighbour_with_holes_is_asked_about_once():
+    # Dec 2026: a forest parcel with holes was not trusted as a known neighbour, and one parcel cost 54 questions for its three neighbours
+    from verda.agency import corridor
+    subject, answer = cadastre(road=False)
+    left, bottom = subject['ring'][0]
+    hole = [[left - 0.0009, bottom + 0.0006], [left - 0.0008, bottom + 0.0006], [left - 0.0008, bottom + 0.0007], [left - 0.0009, bottom + 0.0006]]
+    shell = [[left - 0.001, bottom - 0.001], [left + 0.0014, bottom - 0.001], [left + 0.0014, bottom + 0.0014], [left - 0.001, bottom + 0.0014], [left - 0.001, bottom - 0.001]]
+    forest = {'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [shell, subject['ring'], hole]},
+              'properties': {'adaNo': '101', 'parselNo': '1', 'mahalleId': 4, 'nitelik': 'Orman'}}
+    found = corridor.frontage(subject, lambda url: forest)
+    assert (found['verdict'], found['requests']) == ('all_edges_numbered_neighbors', 1)
+    several = {**forest, 'geometry': {'type': 'MultiPolygon', 'coordinates': [[hole], [shell, subject['ring']]]}}
+    assert corridor.frontage(subject, lambda url: several)['requests'] == 1
+    assert not corridor._covers(forest, *[sum(p[i] for p in subject['ring'][:4]) / 4 for i in (0, 1)])      # the hole itself is not the forest
+
+
+def test_a_road_with_its_own_number_and_open_land_around():
+    import urllib.error
+    from verda.agency import corridor
+    subject, answer = cadastre(road=False)
+    def road(url):
+        found = answer(url)
+        return {**found, 'properties': {**found['properties'], 'nitelik': 'Yol'}} if found['properties']['parselNo'] == '1' else found
+    found = corridor.frontage(subject, road)
+    assert found['verdict'] == 'corridor_candidate' and found['corridor']['road_parcels'] == ['102/1'] and found['corridor']['edges'] == [0]
+    def nothing(url):
+        raise urllib.error.HTTPError(url, 404, 'Not Found', None, None)
+    open_land = corridor.frontage(subject, nothing)                                          # an empty answer is never a road by itself
+    assert open_land['verdict'] == 'inconclusive' and open_land['requests'] <= corridor.PARCEL_CAP and open_land['corridor'] is None
+
+
+def test_the_road_check_stops_on_a_refusal_and_on_a_source_that_keeps_failing():
+    import urllib.error
+    from verda.agency import corridor
+    subject, _ = cadastre()
+    def says(code):
+        def fetch(url):
+            raise urllib.error.HTTPError(url, code, 'x', None, None)
+        return fetch
+    with pytest.raises(bridge.ResourceBlocked, match='tkgm_http_403'):
+        corridor.frontage(subject, says(403))
+    found = corridor.frontage(subject, says(500))
+    assert (found['verdict'], found['stopped'], found['requests']) == ('inconclusive', 'repeated_failures', 3)

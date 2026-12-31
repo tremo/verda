@@ -92,6 +92,7 @@ def add_commands(parser, commands):
     road = commands.add_parser('agency-region-road', help="Cadastral road frontage of a region's parcels from TKGM neighbours (slow, paced)")
     road.add_argument('--region', choices=['latmos'], default='latmos')
     road.add_argument('--limit', type=int)
+    road.add_argument('--no-road', metavar='LISTING', help="The owner's word that this listing's parcel has no road; asks TKGM nothing")
     said = commands.add_parser('agency-region-read', help="The model reads each listing's text for tree count, variety, road and water (quotes kept)")
     said.add_argument('--region', choices=['latmos'], default='latmos')
     said.add_argument('--limit', type=int)
@@ -168,6 +169,10 @@ def run(args):
         return 0
     if command == 'agency-region-road':
         from verda.agency import olive
+        if args.no_road:
+            found = olive.owner_no_road(args.region, args.no_road)
+            print(f'{args.no_road}: yol yok diye yazıldı.' if found else f'{args.no_road}: parseli bilinen böyle bir ilan yok.')
+            return 0 if found else 1
         if olive.slow_road_run(Path('.local') / 'road55.lock'):      # two at once would double TKGM's pace
             print('Yavaş yol taraması zaten çalışıyor; bu komut atlandı.')
             return 0

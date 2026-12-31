@@ -163,6 +163,22 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
     return {'enriched': done, 'waiting': max(0, len(rows) - done), 'stopped': stopped}
 
 
+def owner_no_road(region_key, listing_id, *, db=None, now=time.time):
+    """The owner looked at the map: this parcel has no road. It stands over TKGM's points, which cannot tell a road from a stream bed or unregistered
+    ground, and no later round asks again. What the check had said is kept beside it. -> True when the listing was found."""
+    from verda.agency import regions
+    db = db or regions.region_db()
+    row = db.execute('SELECT land FROM region_listings WHERE region=? AND listing_id=? AND land IS NOT NULL', (region_key, str(listing_id))).fetchone()
+    if row is None:
+        return False
+    before = json.loads(row['land']).get('road')
+    said = {'checked_at': now(), 'verdict': 'owner_no_road', **({'before': before.get('before', before)} if before else {})}
+    db.execute("UPDATE region_listings SET land=json_set(land, '$.road', json(?)) WHERE region=? AND listing_id=?",
+               (json.dumps(said, ensure_ascii=False), region_key, str(listing_id)))
+    db.commit()
+    return True
+
+
 def keep_checks(land, previous):
     """What was found out about the ground itself (road, sit, surroundings, crowns) stays while the parcel and its outline are the same; the
     seller's text is read again. A road verdict costs tens of TKGM requests."""
@@ -671,9 +687,11 @@ def score(row, spec, crit, climate, median_m2):
     road_check = land.get('road') or {}
     claim = (land.get('said') or {}).get('road') or {}
     verdict = road_check.get('verdict')
-    share = {'corridor_candidate': 1.0, 'all_edges_numbered_neighbors': 0.0}.get(verdict)
+    share = {'corridor_candidate': 1.0, 'all_edges_numbered_neighbors': 0.0, 'owner_no_road': 0.0}.get(verdict)
     _part(parts, 'land', 'road', c['road'], share, {'corridor_candidate': 'kadastroda yol adayı', 'all_edges_numbered_neighbors': 'kadastroda yola cephe yok',
-          'inconclusive': 'kadastro belirsiz'}.get(verdict), f"satıcı: “{claim['quote']}”" if claim.get('quote') else None)
+          'inconclusive': 'kadastro belirsiz', 'owner_no_road': 'yol yok (haritada sen baktın)'}.get(verdict), f"satıcı: “{claim['quote']}”" if claim.get('quote') else None)
+    if verdict == 'owner_no_road':
+        flags.append({'tone': 'bad', 'text': 'yol yok (haritada sen baktın)'})
     if verdict == 'all_edges_numbered_neighbors':
         flags.append({'tone': 'bad', 'text': 'kadastroda yola cephe yok (her kenarda numaralı komşu)' + (' · satıcı yol var diyor' if claim.get('quote') else '')})
     price, m2 = card.get('price_tl'), area

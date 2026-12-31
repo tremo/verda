@@ -780,3 +780,21 @@ def test_the_report_names_the_hour_the_road_check_goes_on():
     at = time.mktime((2027, 1, 1, 12, 18, 0, 0, 0, -1))
     text = olive.report_text({'region': 'latmos', 'at': 0, 'road': {'checked': 0, 'stopped': 'tkgm_day_full', 'free_at': at}})
     assert '01.01 12:18 sonrası kaldığı yerden sürer' in text
+
+
+def test_the_owners_word_that_there_is_no_road_stands_over_the_points(tmp_path):
+    row = _row()
+    row['land'].update(road={'verdict': 'corridor_candidate', 'requests': 4}, tkgm='found')
+    db = _store(tmp_path, [row])
+    listing = row['listing_id']
+    before = {r['listing_id']: r['score']['total'] for r in olive.rank('latmos', db=db, climate=lambda *a, **k: None)[0]}[listing]
+    assert olive.owner_no_road('latmos', listing, db=db, now=lambda: 5.0) and not olive.owner_no_road('latmos', '1399999999', db=db)
+    olive.owner_no_road('latmos', listing, db=db, now=lambda: 6.0)                            # said twice: the check's own answer is still kept
+    assert json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])['road'] == {
+        'checked_at': 6.0, 'verdict': 'owner_no_road', 'before': {'verdict': 'corridor_candidate', 'requests': 4}}
+    ranked = olive.rank('latmos', db=db, climate=lambda *a, **k: None)[0][0]
+    assert ranked['score']['total'] < before and any('yol yok' in f['text'] for f in ranked['score']['flags'])
+    assert olive.road('latmos', db=db, analyse=lambda subject: pytest.fail('asked again')) == {'checked': 0, 'stopped': None}
+    land = json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])
+    fresh = {k: v for k, v in land.items() if k != 'road'}
+    assert olive.keep_checks(fresh, land).get('road') == (land['road'] if land.get('ring') else None)

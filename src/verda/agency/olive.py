@@ -796,8 +796,14 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
     return out, stopped
 
 
+def listing_source(listing_id):
+    return 'emlakjet' if str(listing_id or '').startswith('ej:') else 'sahibinden'
+
+
 def sahibinden_url(row):
     url = (row.get('card') or {}).get('url')
+    if listing_source(row.get('listing_id')) == 'emlakjet':
+        return url if url and url.startswith('https://www.emlakjet.com/') else f"https://www.emlakjet.com/ilan/{str(row['listing_id'])[3:]}"
     return url if url and url.startswith('https://www.sahibinden.com/') else f"https://www.sahibinden.com/{row['listing_id']}"
 
 
@@ -850,7 +856,8 @@ def line(i, row):
     bits += [f'⭐ {f["text"]}' for f in s['flags'] if f['tone'] == 'good']
     bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
-    bits.append(f'Sahibinden {sahibinden_url(row)}')
+    label = 'Emlakjet' if listing_source(row.get('listing_id')) == 'emlakjet' else 'Sahibinden'
+    bits.append(f'{label} {sahibinden_url(row)}')
     return ' · '.join(bits)
 
 
@@ -946,12 +953,12 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
     return lease
 
 
-def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, nearby_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
+def daily(region_key, store, *, scan=None, emlakjet_=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, nearby_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
           read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None, later=False):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. A step that fails is named in the
     report and the round goes on. `later`: the second part of a round, once the Mac is open (commands.region_daily). -> summary dict."""
-    from verda.agency import nearby, regions, says, trees
+    from verda.agency import emlakjet, nearby, regions, says, trees
     from verda.agency.parcel_bridge import RegionFetcher
     own = channel_blocked(blocks)
     out = {'region': region_key, 'at': now(), 'skipped': {}, **({'later': True} if later else {})}
@@ -989,12 +996,16 @@ def daily(region_key, store, *, scan=None, enrich_=None, outlines_=None, sit=Non
     def stop(resource, reason):
         if reason and reason.startswith('ucbp_'):
             return                                   # the platform's own state is not a stop of TKGM
-        if reason and reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
+        if reason and reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_', 'emlakjet_http_', 'emlakjet_captcha')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
             own[resource] = {"reason": reason}  # skip subsequent steps in this round too
     if not later and free('sahibinden'):
         result = attempt('scan', scan or (lambda: regions.scan(store, region_key)), {})
         out['scan'] = {k: result.get(k) for k in ('details_read', 'details_wanted', 'gone', 'stopped')}
+    if not later and free('emlakjet'):
+        result = attempt('emlakjet', emlakjet_ or (lambda: emlakjet.scan(region_key, db=regions.region_db(store.path))), {})
+        out['emlakjet'] = {k: result.get(k) for k in ('cards_matched', 'details_read', 'details_wanted', 'gone', 'stopped')}
+        stop('emlakjet', result.get('stopped'))
     lease = tkgm_lease(store)
     # Parcels by number come from the national platform first (parcel_bridge), so they go on while TKGM itself is stopped; the road check cannot.
     # While the slow road runner is at work TKGM is left to it: this round asks the platform only, and the runner takes what stays open.
@@ -1138,8 +1149,8 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
     return {'fetched': fetched, 'stopped': stopped}
 
 
-SKIP_WORDS = {'sahibinden': 'Sahibinden', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
-STEP_WORDS = {'scan': 'ilan taraması', 'enrich': 'yeni parseller', 'outlines': 'parsel sınırları', 'sit': 'sit kontrolü', 'read': 'ilan metinleri', 'trees': 'ağaç sayımı',
+SKIP_WORDS = {'sahibinden': 'Sahibinden', 'emlakjet': 'Emlakjet', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
+STEP_WORDS = {'scan': 'ilan taraması', 'emlakjet': 'Emlakjet taraması', 'enrich': 'yeni parseller', 'outlines': 'parsel sınırları', 'sit': 'sit kontrolü', 'read': 'ilan metinleri', 'trees': 'ağaç sayımı',
               'nearby': 'ocak ve türbin kontrolü', 'rank': 'puanlama', 'road': 'yol kontrolü'}
 SIT_WORDS = {'says_password_wanted': 'e-Devlet oturumu kapalıydı', 'says_consent_changed': 'e-Devlet’in onay ekranı değişmiş, kararı senin',
              'says_key_refused': 'Bakanlık oturumu kabul etmedi', 'says_sign_in_timeout': 'giriş sayfası açılmadı', 'says_browser_unavailable': 'Chrome’a ulaşılamadı',
@@ -1170,6 +1181,10 @@ def report_text(out):
     if scan:
         lines.append(f"Yeni/değişen ilan detayı: {scan.get('details_read') or 0}" + (f", kalkan ilan: {scan['gone']}" if scan.get('gone') else '')
                      + (f" (durdu: {scan['stopped']})" if scan.get('stopped') else ''))
+    ej = out.get('emlakjet') or {}
+    if ej and any(ej.get(k) for k in ('details_read', 'gone', 'stopped')):
+        lines.append(f"Emlakjet yeni/değişen ilan detayı: {ej.get('details_read') or 0}" + (f", kalkan ilan: {ej['gone']}" if ej.get('gone') else '')
+                     + (f" (durdu: {ej['stopped']})" if ej.get('stopped') else ''))
     near = (out.get('nearby') or {}).get('near_quarry') or []
     if near:
         lines.append(f"2 km içinde açık ocak/maden olan parsel: {len(near)}")
@@ -1259,7 +1274,8 @@ def board(region_key, *, db=None, limit=200):
         if raw['gone']:
             flags.insert(0, {'tone': 'warn', 'text': 'İlandan kalktı (kısa listede tutuluyor)'})
         rows.append({
-            'id': row['listing_id'], 'town': (spec['admin'].get(row['town']) or ('', row['town']))[1], 'place': place_of(row),
+            'id': row['listing_id'], 'source': listing_source(row['listing_id']),
+            'town': (spec['admin'].get(row['town']) or ('', row['town']))[1], 'place': place_of(row),
             'parcel': land.get('parcel_key') or _parcel_from_url(land.get('parcel_url')), 'title': card.get('title'),
             'score': round(s['total'], 1), 'known_max': s.get('known_max'),
             'area_m2': area, 'area_warning': area_warning, 'price_tl': card.get('price_tl'),
@@ -1280,6 +1296,16 @@ def board(region_key, *, db=None, limit=200):
             'variety': ((land.get('said') or {}).get('variety') or {}).get('value'),
             'centre': centre_of(land), 'ring': ring_of(land),
         })
+    by_parcel = {}
+    for item in rows:
+        if item.get('tkgm'):
+            by_parcel.setdefault(item['tkgm'], []).append(item)
+    for group in by_parcel.values():
+        if len(group) > 1 and len({item['source'] for item in group}) > 1:
+            for item in group:
+                others = [o['id'] for o in group if o['id'] != item['id'] and o['source'] != item['source']]
+                if others:
+                    item['flags'].append({'tone': 'warn', 'text': 'Aynı parsel başka sitede de ilanda: ' + ', '.join(others)})
     rows.sort(key=lambda r: -r['score'])
     scan = db.execute('SELECT max(finished_at) FROM region_scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
     return {'region': region_key, 'label': spec['label'], 'count': len(rows), 'rows': rows[:limit], 'lastScanAt': scan}
@@ -1340,23 +1366,29 @@ def _has_table(db, name):
 
 
 PHOTO = re.compile(r'^https://i0\.shbdn\.com/photos/[\w/]+/(x5|thmb)_(\w+)\.(jpg|jpeg|png|webp|avif)$')
+EJ_PHOTO = re.compile(r'^https://imaj\.emlakjet\.com/(?:(resize/\d+/\d+)/)?listing/(\d+/[\w-]+)\.(jpg|jpeg|png|webp)$')
 
 
 def photos_of(row, limit=12):
-    """The listing's own photos as Sahibinden serves them: [{'thumb', 'full'}], one per picture, in the listing's order. Only the site's
-    photo host is passed on; a picture known only as a thumbnail is shown as both."""
+    """The listing's own photos as Sahibinden or Emlakjet serves them: [{'thumb', 'full'}], one per picture, in the listing's order. Only the
+    site's photo host is passed on; a picture known only as a thumbnail is shown as both."""
     seen, out = {}, []
     for source in ((row.get('detail') or {}).get('photos'), (row.get('card') or {}).get('photos')):
         for url in source or []:
-            m = PHOTO.match(str(url))
-            if not m:
-                continue
-            entry = seen.get(m[2])
+            text = str(url)
+            m = PHOTO.match(text)
+            if m:
+                key, kind = f'shb:{m[2]}', 'full' if m[1] == 'x5' else 'thumb'
+            else:
+                ej = EJ_PHOTO.match(text)
+                if not ej:
+                    continue
+                key, kind = f'ej:{ej[2]}', 'thumb' if ej[1] else 'full'
+            entry = seen.get(key)
             if entry is None:
-                entry = seen[m[2]] = {'thumb': None, 'full': None}
+                entry = seen[key] = {'thumb': None, 'full': None}
                 out.append(entry)
-            kind = 'full' if m[1] == 'x5' else 'thumb'
-            if not entry[kind] or (url.endswith('.jpg') and not entry[kind].endswith('.jpg')):   # a jpg opens everywhere; avif not on every phone
-                entry[kind] = url
+            if not entry[kind] or (text.endswith('.jpg') and not entry[kind].endswith('.jpg')):   # a jpg opens everywhere; avif not on every phone
+                entry[kind] = text
     return [{'thumb': e['thumb'] or e['full'], 'full': e['full'] or e['thumb']} for e in out][:limit]
 

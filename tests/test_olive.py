@@ -374,6 +374,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     row = _row()
     out = olive.daily('latmos', store, blocks=blocks, report=tmp_path / 'report.json', reset=lambda store: {'modem': 'no_command'},
                       scan=lambda: calls.append('scan') or {},
+                      emlakjet_=lambda: {},
                       enrich_=lambda: calls.append('enrich') or {'enriched': 1, 'stopped': None},
                       outlines_=lambda: {'fetched': 0, 'stopped': None},
                       sit=lambda: calls.append('sit') or {'checked': 1},
@@ -384,7 +385,7 @@ def test_daily_skips_sources_datca_has_stopped_and_stops_itself_on_a_block(tmp_p
     assert ('road', ['1300000001']) in calls
     assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403'
     calls.clear()
-    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: calls.append('enrich') or {}, outlines_=lambda: calls.append('outlines') or {},
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: calls.append('enrich') or {}, outlines_=lambda: calls.append('outlines') or {},
                       sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_=lambda o: calls.append('road') or {})
     assert calls == ['enrich', 'outlines'] and out['skipped']['tkgm'] == 'channel_stop:tkgm_http_403'      # parcels go on from the platform; only the owner's --resume lifts TKGM's stop
     assert olive.resume_channel('tkgm', path=blocks)['reason'] == 'tkgm_http_403' and olive.channel_blocked(blocks) == {}
@@ -437,13 +438,13 @@ def test_a_tkgm_stop_restarts_the_modem_and_the_step_goes_on(tmp_path, monkeypat
     blocks = tmp_path / 'blocks.json'
     answers = iter([{'enriched': 3, 'stopped': 'tkgm_http_403'}, {'enriched': 7, 'stopped': None}])
     resets = []
-    out = olive.daily('latmos', store, crit=enabled, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
+    out = olive.daily('latmos', store, crit=enabled, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: next(answers),
                       outlines_=lambda: {'fetched': 0, 'stopped': None}, sit=lambda: {'checked': 0}, read=lambda: {},
                       rank_=lambda: ([], None), road_cap=0, reset=lambda store: resets.append(1) or {'modem': 'reset', 'probe': 'ok'})
     assert resets == [1] and out['enrich'] == {'enriched': 7, 'stopped': None} and olive.channel_blocked(blocks) == {}
     # a restart after which TKGM still refuses: the channel stops TKGM and waits for the owner
     answers = iter([{'enriched': 0, 'stopped': 'tkgm_http_403'}])
-    out = olive.daily('latmos', store, crit=enabled, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: next(answers),
+    out = olive.daily('latmos', store, crit=enabled, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: next(answers),
                       outlines_=lambda: {}, sit=lambda: {'checked': 0}, read=lambda: {}, rank_=lambda: ([], None), road_cap=0,
                       reset=lambda store: {'modem': 'reset', 'probe': 'blocked'})
     assert olive.channel_blocked(blocks)['tkgm']['reason'] == 'tkgm_http_403' and out['modem'][0]['probe'] == 'blocked'
@@ -528,7 +529,7 @@ def test_the_map_layer_is_fetched_once_a_week_and_a_refusal_stops_the_step(tmp_p
 
 # ---- the round goes on after a failing step, and finishes later what a locked Mac kept from it (28 Dec 2026) ------------------------------
 
-QUIET = {'scan': lambda: {}, 'enrich_': lambda: {'enriched': 0}, 'outlines_': lambda: {'fetched': 0, 'stopped': None}, 'sit': lambda: {'checked': 0}, 'read': lambda: {},
+QUIET = {'scan': lambda: {}, 'emlakjet_': lambda: {}, 'enrich_': lambda: {'enriched': 0}, 'outlines_': lambda: {'fetched': 0, 'stopped': None}, 'sit': lambda: {'checked': 0}, 'read': lambda: {},
          'trees_': lambda: {}, 'nearby_': lambda: {}, 'road_': lambda order: {'checked': 0}, 'rank_': lambda: ([], None)}
 
 

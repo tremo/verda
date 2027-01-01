@@ -112,10 +112,10 @@ def test_esri_saying_stop_ends_the_step_and_the_round_records_it(tmp_path):
     blocks = tmp_path / 'blocks.json'
     with store.transaction() as con:                                         # TKGM stopped on Datça's side: its steps are skipped, no lease waits
         con.execute("INSERT INTO resources(key, halted) VALUES('tkgm', 'test')")
-    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: {}, outlines_=lambda: {}, sit=lambda: {'checked': 0},
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: {}, outlines_=lambda: {}, sit=lambda: {'checked': 0},
                       read=lambda: {}, trees_=lambda: {'counted': 0, 'stopped': 'esri_http_429'}, rank_=lambda: ([], None), road_=lambda o: {})
     assert out['trees']['stopped'] == 'esri_http_429' and olive.channel_blocked(blocks)['esri']['reason'] == 'esri_http_429'
-    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, enrich_=lambda: {}, outlines_=lambda: {}, sit=lambda: {'checked': 0},
+    out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: {}, outlines_=lambda: {}, sit=lambda: {'checked': 0},
                       read=lambda: {}, trees_=lambda: pytest.fail('asked again'), rank_=lambda: ([], None), road_=lambda o: {})
     assert out['skipped']['esri'] == 'channel_stop:esri_http_429'
 

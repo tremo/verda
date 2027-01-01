@@ -220,10 +220,17 @@ def remember_cards(db, region_key, town, cards, now):
     return wanted
 
 
-def mark_gone(db, region_key, town, seen_ids):
-    """Mark active listings of a completely scanned town that were no longer in its results as gone. -> count marked."""
+def mark_gone(db, region_key, town, seen_ids, *, prefix=None):
+    """Mark active listings of a completely scanned town that were no longer in its results as gone.
+    `prefix=''` touches only unprefixed (Sahibinden) listings; `prefix='ej:'` touches only that source; `None` touches all. -> count marked."""
     seen = set(seen_ids)
-    active = [r['listing_id'] for r in db.execute('SELECT listing_id FROM region_listings WHERE region=? AND town=? AND gone=0', (region_key, town))]
+    if prefix == '':
+        rows = db.execute("SELECT listing_id FROM region_listings WHERE region=? AND town=? AND gone=0 AND listing_id NOT LIKE '%:%'", (region_key, town))
+    elif prefix:
+        rows = db.execute('SELECT listing_id FROM region_listings WHERE region=? AND town=? AND gone=0 AND listing_id LIKE ?', (region_key, town, prefix + '%'))
+    else:
+        rows = db.execute('SELECT listing_id FROM region_listings WHERE region=? AND town=? AND gone=0', (region_key, town))
+    active = [r['listing_id'] for r in rows]
     missing = [lid for lid in active if lid not in seen]
     for lid in missing:
         db.execute('UPDATE region_listings SET gone=1 WHERE region=? AND listing_id=?', (region_key, lid))
@@ -287,7 +294,7 @@ def scan(store, region_key, *, step=lambda: None, sleep=time.sleep, db=None, sca
             if not receipt['has_more']:
                 complete = True
                 break
-        gone_here = mark_gone(db, region_key, town, seen) if complete and not summary['stopped'] else 0
+        gone_here = mark_gone(db, region_key, town, seen, prefix='') if complete and not summary['stopped'] else 0
         summary['gone'] += gone_here
         summary['towns'][town] = {'pages': pages, 'cards': cards, **({'gone': gone_here} if gone_here else {})}
         if summary['stopped']:

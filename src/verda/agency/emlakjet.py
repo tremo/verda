@@ -18,6 +18,9 @@ from verda.agency.registry import ResourceBlocked, TransientToolError
 BASE = 'https://www.emlakjet.com'
 PREFIX = 'ej:'
 MAX_PAGES = 15
+MAX_EXTRA_PAGES = 5
+CORE_LAND_TOWNS = ('cine', 'soke', 'milas', 'karpuzlu', 'kocarli', 'karacasu')
+EXTRA_CATEGORIES = ('tarla', 'arsa')
 DEFAULT_DELAY = 1.2
 BLOCKING_CODES = {401, 403, 429}
 USER_AGENT = (
@@ -47,13 +50,13 @@ _ATTR_MAP = {
 }
 
 
-def town_url(region_key, town, page=1):
-    """Result page on emlakjet.com for one configured town of the region (olive groves only)."""
+def town_url(region_key, town, page=1, *, category='zeytinlik'):
+    """Result page on emlakjet.com for one configured town of the region."""
     spec = regions.region(region_key)
     if town not in spec['towns']:
         raise ValueError('Unknown town')
     slug = spec['towns'][town].rstrip('/').rsplit('/', 1)[-1]
-    url = f'{BASE}/satilik-zeytinlik/{slug}'
+    url = f'{BASE}/satilik-{category}/{slug}'
     return f'{url}?sayfa={page}' if page > 1 else url
 
 
@@ -138,7 +141,11 @@ def _images(raw):
     return []
 
 
-def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None):
+def _is_olive_title(title):
+    return 'zeytin' in str(title or '').replace('İ', 'i').replace('I', 'ı').lower()
+
+
+def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None, require_olive=False):
     """Parse one Emlakjet search page -> {'cards': [...], 'total_cards': int, 'has_more': bool}."""
     if not html:
         return {'cards': [], 'total_cards': 0, 'has_more': False}
@@ -154,6 +161,9 @@ def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None):
             continue
         seen.add(lid)
         total += 1
+        title = str(node.get('name') or '').strip()
+        if require_olive and not _is_olive_title(title):
+            continue
         props = {
             str(p.get('name') or '').strip(): p.get('value')
             for p in (node.get('additionalProperty') or [])
@@ -171,7 +181,7 @@ def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None):
         cards.append({
             'listing_id': lid,
             'source': 'emlakjet',
-            'title': str(node.get('name') or '').strip(),
+            'title': title,
             'url': url,
             'price_tl': price,
             'area_m2': area,
@@ -235,8 +245,8 @@ def parse_detail(html, card):
 
 
 def scan(region_key, *, db=None, fetch=fetch_html, sleep=time.sleep, delay=DEFAULT_DELAY, towns=None,
-         read_details=True, max_details=120, now=time.time):
-    """Read Emlakjet olive-grove pages for every town of the region, then details of new/changed cards.
+         read_details=True, max_details=120, include_land=True, now=time.time):
+    """Read Emlakjet olive-grove pages (and tarla/arsa olive-titled pages in core towns) for the region, then details of new/changed cards.
     Stops immediately on a block (401/403/429/CAPTCHA). -> summary dict."""
     spec = regions.region(region_key)
     db = db or regions.region_db()
@@ -261,37 +271,49 @@ def scan(region_key, *, db=None, fetch=fetch_html, sleep=time.sleep, delay=DEFAU
 
     for town in towns or list(spec['towns']):
         pages = matched = 0
-        seen, complete = set(), False
-        for page in range(1, MAX_PAGES + 1):
-            url = town_url(region_key, town, page)
-            pause()
-            try:
-                html = fetch(url)
-            except ResourceBlocked as blocked:
-                summary['stopped'] = str(blocked)
+        seen, complete = set(), True
+        cats = [('zeytinlik', MAX_PAGES, False)]
+        if include_land and town in CORE_LAND_TOWNS:
+            cats.extend((cat, MAX_EXTRA_PAGES, True) for cat in EXTRA_CATEGORIES)
+        for cat, page_cap, req_olive in cats:
+            cat_complete = False
+            for page in range(1, page_cap + 1):
+                url = town_url(region_key, town, page, category=cat)
+                pause()
+                try:
+                    html = fetch(url)
+                except ResourceBlocked as blocked:
+                    summary['stopped'] = str(blocked)
+                    break
+                except TransientToolError as error:
+                    summary['stopped'] = f'{town} {cat} p{page}: {error}'
+                    break
+                parsed = parse_search(
+                    html,
+                    page=page,
+                    min_area_m2=spec['min_area_m2'],
+                    max_price_tl=spec['max_price_tl'],
+                    require_olive=req_olive,
+                )
+                pages += 1
+                new_cards = [c for c in parsed['cards'] if c['listing_id'] not in seen]
+                matched += len(new_cards)
+                summary['cards_matched'] += len(new_cards)
+                for card in new_cards:
+                    seen.add(card['listing_id'])
+                    cards_by_id[card['listing_id']] = card
+                if new_cards:
+                    for lid in regions.remember_cards(db, region_key, town, new_cards, now()):
+                        if lid not in wanted:
+                            wanted.append(lid)
+                if not parsed['has_more']:
+                    cat_complete = True
+                    break
+            if summary['stopped']:
+                complete = False
                 break
-            except TransientToolError as error:
-                summary['stopped'] = f'{town} p{page}: {error}'
-                break
-            parsed = parse_search(
-                html,
-                page=page,
-                min_area_m2=spec['min_area_m2'],
-                max_price_tl=spec['max_price_tl'],
-            )
-            pages += 1
-            matched += len(parsed['cards'])
-            summary['cards_matched'] += len(parsed['cards'])
-            for card in parsed['cards']:
-                seen.add(card['listing_id'])
-                cards_by_id[card['listing_id']] = card
-            if parsed['cards']:
-                for lid in regions.remember_cards(db, region_key, town, parsed['cards'], now()):
-                    if lid not in wanted:
-                        wanted.append(lid)
-            if not parsed['has_more']:
-                complete = True
-                break
+            if cat == 'zeytinlik' and not cat_complete:
+                complete = False
         gone_here = regions.mark_gone(db, region_key, town, seen, prefix=PREFIX) if complete and not summary['stopped'] else 0
         summary['gone'] += gone_here
         summary['towns'][town] = {'pages': pages, 'cards': matched, **({'gone': gone_here} if gone_here else {})}

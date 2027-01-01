@@ -115,7 +115,7 @@ def test_scan_isolates_mark_gone_from_other_sites_and_stops_on_block(tmp_path):
         'https://www.hepsiemlak.com/cine-satilik/zeytinlik': _search_html([_search_item('90001-101')]),
         'https://www.hepsiemlak.com/aydin-cine-ornek-satilik/zeytinlik/90001-101': _detail_html('90001-101'),
     }
-    res = hepsiemlak.scan('latmos', db=db, fetch=lambda u: pages[u], sleep=lambda s: None, towns=['cine'])
+    res = hepsiemlak.scan('latmos', db=db, fetch=lambda u: pages[u], sleep=lambda s: None, towns=['cine'], include_land=False)
     assert res['stopped'] is None and res['cards_matched'] == 1 and res['details_read'] == 1 and res['gone'] == 1
     assert db.execute("SELECT gone FROM region_listings WHERE listing_id='9000000099'").fetchone()[0] == 0
     assert db.execute("SELECT gone FROM region_listings WHERE listing_id='ej:90000009'").fetchone()[0] == 0

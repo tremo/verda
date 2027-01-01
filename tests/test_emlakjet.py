@@ -118,7 +118,7 @@ def test_scan_reads_details_isolates_mark_gone_and_stops_on_block(tmp_path):
         'https://www.emlakjet.com/satilik-zeytinlik/aydin-cine': _search_html([_search_item('90000001')]),
         'https://www.emlakjet.com/ilan/ornek-zeytinlik-90000001': _detail_html('90000001'),
     }
-    res = emlakjet.scan('latmos', db=db, fetch=lambda u: pages[u], sleep=lambda s: None, towns=['cine'])
+    res = emlakjet.scan('latmos', db=db, fetch=lambda u: pages[u], sleep=lambda s: None, towns=['cine'], include_land=False)
     assert res['stopped'] is None and res['cards_matched'] == 1 and res['details_read'] == 1 and res['gone'] == 1
     assert db.execute("SELECT gone FROM region_listings WHERE listing_id='9000000099'").fetchone()[0] == 0
     assert db.execute("SELECT gone FROM region_listings WHERE listing_id='ej:90000002'").fetchone()[0] == 1

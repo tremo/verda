@@ -20,6 +20,9 @@ from verda.agency.registry import ResourceBlocked, TransientToolError
 BASE = 'https://www.hepsiemlak.com'
 PREFIX = 'he:'
 MAX_PAGES = 15
+MAX_EXTRA_PAGES = 5
+CORE_LAND_TOWNS = ('cine', 'soke', 'milas', 'karpuzlu', 'kocarli', 'karacasu')
+EXTRA_CATEGORIES = ('tarla', 'arsa')
 DEFAULT_DELAY = 1.5
 BLOCKING_CODES = {401, 403, 429}
 # Towns whose bare slug collides on hepsiemlak.com (another province's town or a property type word like "köşk").
@@ -54,8 +57,8 @@ _ATTR_MAP = {
 }
 
 
-def town_url(region_key, town, page=1):
-    """Result page on hepsiemlak.com for one configured town of the region (olive groves only)."""
+def town_url(region_key, town, page=1, *, category='zeytinlik'):
+    """Result page on hepsiemlak.com for one configured town of the region."""
     spec = regions.region(region_key)
     if town not in spec['towns']:
         raise ValueError('Unknown town')
@@ -63,7 +66,7 @@ def town_url(region_key, town, page=1):
         slug = spec['towns'][town].rstrip('/').rsplit('/', 1)[-1]
     else:
         slug = town
-    url = f'{BASE}/{slug}-satilik/zeytinlik'
+    url = f'{BASE}/{slug}-satilik/{category}'
     return f'{url}?page={page}' if page > 1 else url
 
 
@@ -151,7 +154,7 @@ class BrowserSession:
         text = payload.get('text') or ''
         _check_challenge(text)
         final_path = urlparse(payload.get('url') or '').path.rstrip('/')
-        if '-satilik/zeytinlik' in parsed.path and '-satilik/zeytinlik' not in final_path:
+        if '-satilik/' in parsed.path and '-satilik/' not in final_path:
             return ''
         return text
 
@@ -225,7 +228,11 @@ def _area_from_about(about):
     return None
 
 
-def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None):
+def _is_olive_title(title):
+    return 'zeytin' in str(title or '').replace('İ', 'i').replace('I', 'ı').lower()
+
+
+def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None, require_olive=False):
     """Parse one Hepsiemlak search page -> {'cards': [...], 'total_cards': int, 'has_more': bool}."""
     if not html:
         return {'cards': [], 'total_cards': 0, 'has_more': False}
@@ -246,6 +253,9 @@ def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None):
                 continue
             seen.add(lid)
             total += 1
+            title = str(item.get('name') or '').strip()
+            if require_olive and not _is_olive_title(title):
+                continue
             about = item.get('about') if isinstance(item.get('about'), dict) else {}
             area = _area_from_about(about)
             offers = item.get('offers') if isinstance(item.get('offers'), dict) else {}
@@ -259,7 +269,7 @@ def parse_search(html, *, page=1, min_area_m2=0, max_price_tl=None):
             cards.append({
                 'listing_id': lid,
                 'source': 'hepsiemlak',
-                'title': str(item.get('name') or '').strip(),
+                'title': title,
                 'url': url,
                 'price_tl': price,
                 'area_m2': area,
@@ -332,7 +342,7 @@ def parse_detail(html, card):
     }
 
 
-def _scan_with(region_key, db, fetch, sleep, delay, towns, read_details, max_details, now):
+def _scan_with(region_key, db, fetch, sleep, delay, towns, read_details, max_details, include_land, now):
     spec = regions.region(region_key)
     summary = {
         'region': region_key,
@@ -355,41 +365,53 @@ def _scan_with(region_key, db, fetch, sleep, delay, towns, read_details, max_det
 
     for town in towns or list(spec['towns']):
         pages = matched = 0
-        seen, complete = set(), False
-        for page in range(1, MAX_PAGES + 1):
-            url = town_url(region_key, town, page)
-            pause()
-            try:
-                html = fetch(url)
-            except ResourceBlocked as blocked:
-                summary['stopped'] = str(blocked)
+        seen, complete = set(), True
+        cats = [('zeytinlik', MAX_PAGES, False)]
+        if include_land and town in CORE_LAND_TOWNS:
+            cats.extend((cat, MAX_EXTRA_PAGES, True) for cat in EXTRA_CATEGORIES)
+        for cat, page_cap, req_olive in cats:
+            cat_complete = False
+            for page in range(1, page_cap + 1):
+                url = town_url(region_key, town, page, category=cat)
+                pause()
+                try:
+                    html = fetch(url)
+                except ResourceBlocked as blocked:
+                    summary['stopped'] = str(blocked)
+                    break
+                except TransientToolError as error:
+                    summary['stopped'] = f'{town} {cat} p{page}: {error}'
+                    break
+                try:
+                    parsed = parse_search(
+                        html,
+                        page=page,
+                        min_area_m2=spec['min_area_m2'],
+                        max_price_tl=spec['max_price_tl'],
+                        require_olive=req_olive,
+                    )
+                except ResourceBlocked as blocked:
+                    summary['stopped'] = str(blocked)
+                    break
+                pages += 1
+                new_cards = [c for c in parsed['cards'] if c['listing_id'] not in seen]
+                matched += len(new_cards)
+                summary['cards_matched'] += len(new_cards)
+                for card in new_cards:
+                    seen.add(card['listing_id'])
+                    cards_by_id[card['listing_id']] = card
+                if new_cards:
+                    for lid in regions.remember_cards(db, region_key, town, new_cards, now()):
+                        if lid not in wanted:
+                            wanted.append(lid)
+                if not parsed['has_more']:
+                    cat_complete = True
+                    break
+            if summary['stopped']:
+                complete = False
                 break
-            except TransientToolError as error:
-                summary['stopped'] = f'{town} p{page}: {error}'
-                break
-            try:
-                parsed = parse_search(
-                    html,
-                    page=page,
-                    min_area_m2=spec['min_area_m2'],
-                    max_price_tl=spec['max_price_tl'],
-                )
-            except ResourceBlocked as blocked:
-                summary['stopped'] = str(blocked)
-                break
-            pages += 1
-            matched += len(parsed['cards'])
-            summary['cards_matched'] += len(parsed['cards'])
-            for card in parsed['cards']:
-                seen.add(card['listing_id'])
-                cards_by_id[card['listing_id']] = card
-            if parsed['cards']:
-                for lid in regions.remember_cards(db, region_key, town, parsed['cards'], now()):
-                    if lid not in wanted:
-                        wanted.append(lid)
-            if not parsed['has_more']:
-                complete = True
-                break
+            if cat == 'zeytinlik' and not cat_complete:
+                complete = False
         gone_here = regions.mark_gone(db, region_key, town, seen, prefix=PREFIX) if complete and not summary['stopped'] else 0
         summary['gone'] += gone_here
         summary['towns'][town] = {'pages': pages, 'cards': matched, **({'gone': gone_here} if gone_here else {})}
@@ -428,11 +450,11 @@ def _scan_with(region_key, db, fetch, sleep, delay, towns, read_details, max_det
 
 
 def scan(region_key, *, db=None, fetch=None, sleep=time.sleep, delay=DEFAULT_DELAY, towns=None,
-         read_details=True, max_details=120, now=time.time):
-    """Read Hepsiemlak olive-grove pages for every town of the region, then details of new/changed cards.
+         read_details=True, max_details=120, include_land=True, now=time.time):
+    """Read Hepsiemlak olive-grove pages (and tarla/arsa olive-titled pages in core towns) for the region, then details of new/changed cards.
     Uses a background tab in Chrome when `fetch` is None. Stops immediately on 401/403/429/CAPTCHA."""
     db = db or regions.region_db()
     if fetch is not None:
-        return _scan_with(region_key, db, fetch, sleep, delay, towns, read_details, max_details, now)
+        return _scan_with(region_key, db, fetch, sleep, delay, towns, read_details, max_details, include_land, now)
     with BrowserSession() as browser:
-        return _scan_with(region_key, db, browser.fetch, sleep, delay, towns, read_details, max_details, now)
+        return _scan_with(region_key, db, browser.fetch, sleep, delay, towns, read_details, max_details, include_land, now)

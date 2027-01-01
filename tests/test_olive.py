@@ -188,9 +188,9 @@ def test_rank_sorts_best_first_and_keeps_the_score_in_the_region_store(tmp_path,
 def test_enrich_reads_the_parcel_and_stops_at_a_block(tmp_path):
     first, second = _row(), _row()
     second['listing_id'] = '1300000002'
-    for row in (first, second):
+    for i, row in enumerate((first, second), 2):
         row['land'] = None
-        row['detail']['attributes'].update({'ada no': '101', 'parsel no': '2'})
+        row['detail']['attributes'].update({'ada no': '101', 'parsel no': str(i)})
     db = _store(tmp_path, [first, second])
     asked = []
     class Client:
@@ -270,6 +270,8 @@ def test_read_texts_keeps_only_answers_whose_quote_is_in_the_text(tmp_path):
 def test_road_check_keeps_the_verdict_and_stops_at_a_block(tmp_path):
     first, second = _row(), _row()
     second['listing_id'] = '1300000002'
+    second['land']['parcel_key'] = '2/4'
+    second['land']['parcel_url'] = 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/2/4'
     for row in (first, second):
         row['land'].pop('road')
         row['land']['ring'] = [[27.5, 37.5], [27.51, 37.5], [27.51, 37.51], [27.5, 37.5]]

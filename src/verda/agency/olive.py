@@ -110,8 +110,46 @@ def _parcel_args(detail, card, land=None):
     return None
 
 
-def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time, limit=None, fetch=None):
-    """-> {'enriched': n, 'stopped': reason or None}. A listing is done once; it is done again when its detail was read after its land."""
+_GROUND_KEYS = ('tkgm', 'parcel_url', 'parcel_key', 'official_area_m2', 'property_type', 'raw_status',
+                 'centre', 'ring', 'terrain', 'says', 'nearby', 'trees_sat', 'road')
+
+
+def _reuse_known_land(db, region_key, town, args, card, exclude_id):
+    """If another listing in the same town already verified this exact parcel in TKGM, reuse its ground facts
+    (outline, terrain, sit, nearby, satellite crowns, road) with zero external queries."""
+    from verda.agency.tkgm import clean_neighborhood, fold
+    from verda.facts.model import area_matches
+    if not args or not args.get('parsel'):
+        return None
+    want_key = f"{args['ada']}/{args['parsel']}" if args.get('ada') else None
+    want_nb = fold(clean_neighborhood(args['neighborhood']))
+    donors = db.execute(
+        "SELECT listing_id, detail, land FROM region_listings WHERE region=? AND town=? AND listing_id!=? "
+        "AND land IS NOT NULL AND json_extract(land, '$.tkgm')='found'",
+        (region_key, town, str(exclude_id)),
+    ).fetchall()
+    for donor in donors:
+        dland = json.loads(donor['land'])
+        pk = str(dland.get('parcel_key') or '').strip()
+        if want_key:
+            if pk != want_key:
+                continue
+        else:
+            if not pk.endswith('/' + str(args['parsel'])):
+                continue
+        ddet = json.loads(donor['detail'] or '{}')
+        donor_nb = fold(clean_neighborhood(dland.get('tkgm_name') or ddet.get('neighborhood') or ''))
+        nb_match = bool(want_nb and donor_nb and (want_nb == donor_nb or want_nb in donor_nb or donor_nb in want_nb))
+        area_ok = area_matches(dland.get('official_area_m2'), (card or {}).get('area_m2'))
+        if nb_match or (want_key and area_ok):
+            copied = {k: dland[k] for k in _GROUND_KEYS if k in dland}
+            copied['reused_from'] = donor['listing_id']
+            return copied
+    return None
+
+
+def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time, limit=None, fetch=None, reuse_only=False):
+    """-> {'enriched': n, 'reused': m, 'waiting': w, 'stopped': reason or None}. A listing is done once; it is done again when its detail was read after its land."""
     from verda.agency import regions
     from verda.agency import terrain as terrain_mod
     from verda.agency.tkgm import TkgmClient
@@ -119,7 +157,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
     spec = regions.region(region_key)
     db = db or regions.region_db()
     terrain = terrain or terrain_mod.of_ring
-    browser = (fetch or RegionFetcher()) if client_for is None else None
+    browser = None if (client_for is not None or reuse_only) else (fetch or RegionFetcher())
     clients = {}
     def client(town):
         province, district = spec['admin'][town]
@@ -134,7 +172,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
                                   AND (json_extract(land, '$.said.parcel.parsel') IS NOT NULL
                                        OR json_extract(land, '$.photo_review.parcel.parsel') IS NOT NULL)))
                          ORDER BY first_seen''', (region_key,)).fetchall()
-    done, stopped = 0, None
+    done, reused, stopped = 0, 0, None
     try:
         for row in rows[:limit]:
             detail, card = json.loads(row['detail']), json.loads(row['card'] or '{}')
@@ -153,20 +191,29 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
                     land[key] = previous[key]
             try:
                 if args is None:
+                    if reuse_only:
+                        continue
                     land['tkgm'] = 'no_parcel'
                 else:
                     if args.get('parcel_from'):
                         land['parcel_from'] = args['parcel_from']
-                    tk = client(row['town'])
-                    try:
-                        found = _lookup(tk, args, card)
-                    except ValueError as error:
-                        if 'no single exact administrative match' not in str(error):
-                            raise
-                        found, named = _lookup_by_tkgm_name(tk, args, card)
-                        land.update(named)
-                    land.update(_land_from(found, terrain))
-                    keep_checks(land, previous)
+                    copied = _reuse_known_land(db, region_key, row['town'], args, card, row['listing_id'])
+                    if copied is not None:
+                        land.update(copied)
+                        reused += 1
+                    elif reuse_only:
+                        continue
+                    else:
+                        tk = client(row['town'])
+                        try:
+                            found = _lookup(tk, args, card)
+                        except ValueError as error:
+                            if 'no single exact administrative match' not in str(error):
+                                raise
+                            found, named = _lookup_by_tkgm_name(tk, args, card)
+                            land.update(named)
+                        land.update(_land_from(found, terrain))
+                        keep_checks(land, previous)
             except (ResourceBlocked, TransientToolError) as blocked:
                 stopped = str(blocked)
                 break
@@ -179,7 +226,7 @@ def enrich(region_key, *, db=None, client_for=None, terrain=None, now=time.time,
     finally:
         if browser is not None:
             browser.close()
-    return {'enriched': done, 'waiting': max(0, len(rows) - done), 'stopped': stopped}
+    return {'enriched': done, **({'reused': reused} if reused else {}), 'waiting': max(0, len(rows) - done), 'stopped': stopped}
 
 
 def owner_no_road(region_key, listing_id, *, db=None, now=time.time):
@@ -494,12 +541,33 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
     if order:                                     # best-ranked first, so the day's questions go where they matter
         place = {listing_id: i for i, listing_id in enumerate(order)}
         rows = sorted(rows, key=lambda r: place.get(r['listing_id'], len(place)))
+    # Deprioritize parcels within 2 km of an open quarry (unless shortlisted) so clean candidates use TKGM's daily quota first.
+    def _near_quarry(row):
+        if said.get(row['listing_id']) == 'shortlist':
+            return False
+        q = (json.loads(row['land'] or '{}').get('nearby') or {}).get('quarry_km')
+        return q is not None and q < 2.0
+    rows = [r for r in rows if not _near_quarry(r)] + [r for r in rows if _near_quarry(r)]
+    known_roads = {}
+    for r in db.execute("SELECT land FROM region_listings WHERE region=? AND land IS NOT NULL AND json_extract(land, '$.road') IS NOT NULL", (region_key,)):
+        dl = json.loads(r['land'])
+        if dl.get('parcel_url') and dl.get('road'):
+            known_roads.setdefault((dl['parcel_url'], dl.get('parcel_key')), dl['road'])
     done, stopped = 0, None
     try:
         for row in rows:
             land = json.loads(row['land'])
             ident = re.search(r'/idari/(\d+)/(\d+)/(\d+)', land.get('parcel_url') or '')
             if land.get('road') or not ident or land.get('tkgm') != 'found':
+                continue
+            road_key = (land['parcel_url'], land.get('parcel_key'))
+            if road_key in known_roads:
+                reused_road = {**known_roads[road_key], 'reused': True}
+                db.execute("""UPDATE region_listings SET land=json_set(land, '$.road', json(?)) WHERE region=? AND listing_id=?
+                              AND json_extract(land, '$.parcel_url')=?""",
+                           (json.dumps(reused_road, ensure_ascii=False), region_key, row['listing_id'], land['parcel_url']))
+                db.commit()
+                done += 1
                 continue
             if limit is not None and done >= limit:
                 break
@@ -530,6 +598,7 @@ def road(region_key, *, db=None, analyse=None, ring=parcel_ring, now=time.time, 
                           AND json_extract(land, '$.parcel_url')=?""",
                        (json.dumps(land['ring']), json.dumps(said, ensure_ascii=False), region_key, row['listing_id'], land['parcel_url']))
             db.commit()
+            known_roads[road_key] = said
             done += 1
     finally:
         if browser is not None:
@@ -693,6 +762,15 @@ def sale_trees(card, land):
     return trees, 'tapu kaydındaki sayı' + (f', dönümde {trees / (official / DONUM):.1f}' if official else '')
 
 
+def _area_typo_suspect(card, land):
+    """True when an unverified listing has an implausibly huge area (>100 dönüm) with a tiny unit price (<15 TL/m²),
+    typically a Turkish decimal/dot entry typo (e.g. 5.017,00 m² entered as 501.700 m²)."""
+    if (land or {}).get('official_area_m2'):
+        return False
+    area, price = (card or {}).get('area_m2'), (card or {}).get('price_tl')
+    return bool(area and price and area > 100_000 and price / area < 15.0)
+
+
 def score(row, spec, crit, climate, median_m2):
     """-> {'total', 'parts', 'penalties', 'flags', 'unknown'}. A part whose value is not known gives no points and is listed under unknown."""
     card, detail, land = row.get('card') or {}, row.get('detail') or {}, row.get('land') or {}
@@ -742,6 +820,8 @@ def score(row, spec, crit, climate, median_m2):
           f'{round(price / m2)} TL/m², ortanca {round(median_m2)}' if ratio else None)
     if price and spec.get('max_price_tl') and price > spec['max_price_tl']:
         flags.append({'tone': 'bad', 'text': 'bütçe üstü'})
+    if _area_typo_suspect(card, land):
+        flags.append({'tone': 'warn', 'text': 'ilan m² yazım hatası şüphesi (tapu alanı bekleniyor)'})
     g = crit['legal']
     deed = str(attrs.get('tapu durumu') or '').strip()
     share = g['deed']['values'].get(deed.lower().replace('İ', 'i')) if deed else None
@@ -766,6 +846,10 @@ def score(row, spec, crit, climate, median_m2):
     if shared:
         excluded = f'elendi: hisseli satış ({shared})'
         flags.append({'tone': 'bad', 'text': excluded + ' (kayıt duruyor, listede yok)'})
+    official_m2 = land.get('official_area_m2')
+    if land.get('tkgm') == 'found' and official_m2 and spec.get('min_area_m2', 0) >= 20_000 and official_m2 < 15_000:
+        excluded = excluded or f'elendi: tapu alanı {official_m2 / DONUM:.1f} dönüm (15 dönüm altı)'
+        flags.append({'tone': 'bad', 'text': f'elendi: tapu alanı {official_m2 / DONUM:.1f} dönüm (15 dönüm altı, kayıt duruyor)'})
     for area_hit in ((land.get('says') or {}).get('areas') or []):
         status = area_hit.get('status')
         degree = _degree(status)
@@ -813,6 +897,9 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
     crit = crit or criteria()
     rows = [_load(r) for r in db.execute('SELECT listing_id, town, card, detail, land FROM region_listings WHERE region=? AND gone=0', (region_key,))]
     per_m2 = [r['card']['price_tl'] / a for r in rows if r['card'] and r['card'].get('price_tl')
+              and not _area_typo_suspect(r['card'], r['land'])
+              and not (spec.get('min_area_m2', 0) >= 20_000 and (r['land'] or {}).get('tkgm') == 'found'
+                       and ((r['land'] or {}).get('official_area_m2') or 0) < 15_000)
               for a in [sale_area(r['card'], r['land'] or {})[0]] if a]
     median_m2 = median(per_m2) if per_m2 else None
     stopped, out, budget = climate_blocked() and climate_blocked()['reason'], [], _Budget()
@@ -1060,6 +1147,10 @@ def daily(region_key, store, *, scan=None, emlakjet_=None, hepsiemlak_=None, enr
         result = attempt('hepsiemlak', hepsiemlak_ or (lambda: hepsiemlak.scan(region_key, db=regions.region_db(store.path))), {})
         out['hepsiemlak'] = {k: result.get(k) for k in ('cards_matched', 'details_read', 'details_wanted', 'gone', 'stopped')}
         stop('hepsiemlak', result.get('stopped'))
+    # Read descriptions & inspect listing photos BEFORE parcel enrichment so ada/parsel written in text or shown in a TKGM screenshot
+    # is enriched on the very same night rather than waiting +24 hours.
+    out['read'] = attempt('read', read or (lambda: read_texts(region_key, db=regions.region_db(store.path), limit=read_cap)), {})
+    out['photos'] = attempt('photos', photos_ or (lambda: olive_photos.run(region_key, db=regions.region_db(store.path), limit=photo_cap)), {})
     lease = tkgm_lease(store)
     # Parcels by number come from the national platform first (parcel_bridge), so they go on while TKGM itself is stopped; the road check cannot.
     # While the slow road runner is at work TKGM is left to it: this round asks the platform only, and the runner takes what stays open.
@@ -1083,8 +1174,6 @@ def daily(region_key, store, *, scan=None, emlakjet_=None, hepsiemlak_=None, enr
     out['sit'] = attempt('sit', sit or (lambda: says.region_check(region_key, closed=closed, also=says.layer_path(store))), {'checked': 0})
     out['sit'].pop('in_area', None)
     stop('says', out['sit'].get('stopped'))
-    out['read'] = attempt('read', read or (lambda: read_texts(region_key, db=regions.region_db(store.path), limit=read_cap)), {})
-    out['photos'] = attempt('photos', photos_ or (lambda: olive_photos.run(region_key, db=regions.region_db(store.path), limit=photo_cap)), {})
     if free('esri'):                                 # crowns counted from the air for each new parcel (owner, 14 Dec 2026): information, no points
         out['trees'] = attempt('trees', trees_ or (lambda: trees.run(region_key, store, db=regions.region_db(store.path))), {'counted': 0})
         stop('esri', out['trees'].get('stopped'))

@@ -103,9 +103,15 @@ def add_commands(parser, commands):
     road.add_argument('--region', choices=['latmos'], default='latmos')
     road.add_argument('--limit', type=int)
     road.add_argument('--no-road', metavar='LISTING', help="The owner's word that this listing's parcel has no road; asks TKGM nothing")
-    said = commands.add_parser('agency-region-read', help="The model reads each listing's text for tree count, variety, road and water (quotes kept)")
+    said = commands.add_parser('agency-region-read', help="The model reads each listing's text for tree count, variety, road, water and ada/parsel (quotes kept)")
     said.add_argument('--region', choices=['latmos'], default='latmos')
     said.add_argument('--limit', type=int)
+    said.add_argument('--source', choices=['sahibinden', 'emlakjet', 'hepsiemlak'])
+    reg_photos = commands.add_parser('agency-region-photos', help="Vision review of listing photos (tree age/health, terrain, map-screenshot ada/parsel)")
+    reg_photos.add_argument('--region', choices=['latmos'], default='latmos')
+    reg_photos.add_argument('--limit', type=int, default=20)
+    reg_photos.add_argument('--source', choices=['sahibinden', 'emlakjet', 'hepsiemlak'])
+    reg_photos.add_argument('--again', action='store_true')
     rank = commands.add_parser('agency-region-rank', help="Score a region's olive-grove listings (2041-2050 climate, land, price, deed, sit); prints best first")
     rank.add_argument('--region', choices=['latmos'], default='latmos')
     rank.add_argument('--top', type=int, default=15)
@@ -189,8 +195,12 @@ def run(args):
         print(json.dumps(olive.road(args.region, limit=args.limit, lease=olive.tkgm_lease(store), login=True), ensure_ascii=False))
         return 0
     if command == 'agency-region-read':
-        from verda.agency import olive
-        print(json.dumps(olive.read_texts(args.region, limit=args.limit), ensure_ascii=False))
+        from verda.agency import olive, regions
+        print(json.dumps(olive.read_texts(args.region, db=regions.region_db(store.path), limit=args.limit, source=args.source), ensure_ascii=False))
+        return 0
+    if command == 'agency-region-photos':
+        from verda.agency import olive_photos, regions
+        print(json.dumps(olive_photos.run(args.region, db=regions.region_db(store.path), limit=args.limit, source=args.source, again=args.again), ensure_ascii=False))
         return 0
     if command == 'agency-region-rank':
         return region_rank(args)

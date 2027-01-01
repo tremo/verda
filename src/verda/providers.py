@@ -49,7 +49,8 @@ class CodexProvider:
         self.executable = executable
 
     def generate(self, *, instructions: str, context: dict, output_type: type[BaseModel],
-                 model: str | None = None, timeout_seconds: int = 120) -> Generation:
+                 model: str | None = None, timeout_seconds: int = 120,
+                 images: list[Path] | tuple[Path, ...] | None = None) -> Generation:
         if not 1 <= timeout_seconds <= 300:
             raise ValueError("Timeout must be between 1 and 300 seconds")
         executable = shutil.which(os.environ.get("VERDA_CODEX") or self.executable)
@@ -65,10 +66,19 @@ class CodexProvider:
             root = Path(directory)
             schema, answer = root / "schema.json", root / "answer.json"
             schema.write_text(json.dumps(output_type.model_json_schema()))
+            image_paths = [Path(p) for p in (images or ())]
+            if len(image_paths) > 10:
+                raise ValueError("At most 10 images may be attached")
+            for img_path in image_paths:
+                if not img_path.is_file():
+                    raise ValueError(f"Image file not found: {img_path.name}")
             command = [executable, "-a", "never", "exec", "--ignore-user-config",
                        "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
-                       "--json", "-C", directory, "--output-schema", str(schema),
-                       "--output-last-message", str(answer), "-c", 'web_search="disabled"']
+                       "--json", "-C", directory]
+            for img_path in image_paths:
+                command.extend(["--image", str(img_path)])
+            command.extend(["--output-schema", str(schema),
+                            "--output-last-message", str(answer), "-c", 'web_search="disabled"'])
             # The installed CLI supports these feature switches. Unknown or
             # unsupported CLI options must fail; never retry with broader access.
             for feature in ("shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent",

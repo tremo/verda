@@ -256,7 +256,8 @@ def test_read_texts_keeps_only_answers_whose_quote_is_in_the_text(tmp_path):
         def generate(self, **kw):
             asked.append(kw)
             out = olive.SellerText(trees={'count': 600, 'quote': '600 kök memecik zeytin'}, variety={'value': 'Memecik', 'quote': 'memecik'},
-                                   road={'value': 'var', 'quote': 'asfalta sıfır'}, water={'value': 'kuyu', 'quote': 'kuyusu var'})
+                                   road={'value': 'var', 'quote': 'asfalta sıfır'}, water={'value': 'kuyu', 'quote': 'kuyusu var'},
+                                   parcel={'ada': None, 'parsel': None, 'quote': None})
             return SimpleNamespace(output=out)
     assert olive.read_texts('latmos', db=db, provider=Provider()) == {'read': 1, 'failed': []}
     said = json.loads(db.execute('SELECT land FROM region_listings').fetchone()[0])['said']
@@ -307,8 +308,9 @@ def test_read_texts_stops_after_three_failures_in_a_row_and_counts_tries(tmp_pat
 
 def test_seller_text_schema_is_strict():
     schema = olive.SellerText.model_json_schema()
-    assert schema['additionalProperties'] is False and set(schema['required']) == {'trees', 'variety', 'road', 'water'}
+    assert schema['additionalProperties'] is False and set(schema['required']) == {'trees', 'variety', 'road', 'water', 'parcel'}
     assert set(schema['$defs']['_Said']['required']) == {'value', 'quote'}
+    assert set(schema['$defs']['_Parcel']['required']) == {'ada', 'parsel', 'quote'}
     assert all(set(v) == {'$ref'} for v in schema['properties'].values())     # a $ref alone: strict output refuses siblings
 
 
@@ -531,7 +533,7 @@ def test_the_map_layer_is_fetched_once_a_week_and_a_refusal_stops_the_step(tmp_p
 # ---- the round goes on after a failing step, and finishes later what a locked Mac kept from it (28 Dec 2026) ------------------------------
 
 QUIET = {'scan': lambda: {}, 'emlakjet_': lambda: {}, 'hepsiemlak_': lambda: {}, 'enrich_': lambda: {'enriched': 0}, 'outlines_': lambda: {'fetched': 0, 'stopped': None}, 'sit': lambda: {'checked': 0}, 'read': lambda: {},
-         'trees_': lambda: {}, 'nearby_': lambda: {}, 'road_': lambda order: {'checked': 0}, 'rank_': lambda: ([], None)}
+         'photos_': lambda: {}, 'trees_': lambda: {}, 'nearby_': lambda: {}, 'road_': lambda order: {'checked': 0}, 'rank_': lambda: ([], None)}
 
 
 def _round(tmp_path, monkeypatch, **steps):

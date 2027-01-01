@@ -62,7 +62,7 @@ def test_extension_block_skips_outlines_and_road_in_same_round(tmp_path):
     store = AgencyStore(tmp_path / 'db', AgencyConfig(agents=(), tools=()), supervisor_agent=None)
     store.initialize()
     out = olive.daily('latmos', store, blocks=tmp_path / 'blocks.json', report=None,
-                      scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: {'stopped': 'tkgm_extension_blocked_HTTP_403'},
+                      scan=lambda: {}, emlakjet_=lambda: {}, hepsiemlak_=lambda: {}, enrich_=lambda: {'stopped': 'tkgm_extension_blocked_HTTP_403'},
                       outlines_=lambda: pytest.fail('unexpected outline request'),
                       road_=lambda _: pytest.fail('unexpected road request'),
                       sit=lambda: {'checked': 0}, read=lambda: {}, trees_=lambda: {},
@@ -230,7 +230,7 @@ def test_daily_reads_parcels_from_the_platform_while_tkgm_is_stopped(tmp_path):
         blocks = tmp_path / 'blocks.json'
         olive.block_channel('tkgm', 'tkgm_extension_blocked_HTTP_403', path=blocks)
         before = blocks.read_text()
-        out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, enrich_=lambda: enriched, outlines_=lambda: {'fetched': 1, 'stopped': None},
+        out = olive.daily('latmos', store, blocks=blocks, report=None, scan=lambda: {}, emlakjet_=lambda: {}, hepsiemlak_=lambda: {}, enrich_=lambda: enriched, outlines_=lambda: {'fetched': 1, 'stopped': None},
                           road_=lambda _: pytest.fail('the road check needs TKGM'), sit=lambda: {'checked': 0}, read=lambda: {}, trees_=lambda: {},
                           nearby_=lambda: {}, rank_=lambda: ([], None))
         assert blocks.read_text() == before      # the platform's state neither clears nor adds a TKGM stop

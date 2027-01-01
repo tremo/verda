@@ -797,13 +797,21 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
 
 
 def listing_source(listing_id):
-    return 'emlakjet' if str(listing_id or '').startswith('ej:') else 'sahibinden'
+    lid = str(listing_id or '')
+    if lid.startswith('ej:'):
+        return 'emlakjet'
+    if lid.startswith('he:'):
+        return 'hepsiemlak'
+    return 'sahibinden'
 
 
 def sahibinden_url(row):
     url = (row.get('card') or {}).get('url')
-    if listing_source(row.get('listing_id')) == 'emlakjet':
+    src = listing_source(row.get('listing_id'))
+    if src == 'emlakjet':
         return url if url and url.startswith('https://www.emlakjet.com/') else f"https://www.emlakjet.com/ilan/{str(row['listing_id'])[3:]}"
+    if src == 'hepsiemlak':
+        return url if url and url.startswith('https://www.hepsiemlak.com/') else f"https://www.hepsiemlak.com/ilan/{str(row['listing_id'])[3:]}"
     return url if url and url.startswith('https://www.sahibinden.com/') else f"https://www.sahibinden.com/{row['listing_id']}"
 
 
@@ -856,7 +864,7 @@ def line(i, row):
     bits += [f'⭐ {f["text"]}' for f in s['flags'] if f['tone'] == 'good']
     bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
-    label = 'Emlakjet' if listing_source(row.get('listing_id')) == 'emlakjet' else 'Sahibinden'
+    label = {'emlakjet': 'Emlakjet', 'hepsiemlak': 'Hepsiemlak'}.get(listing_source(row.get('listing_id')), 'Sahibinden')
     bits.append(f'{label} {sahibinden_url(row)}')
     return ' · '.join(bits)
 
@@ -953,12 +961,12 @@ def tkgm_lease(store, *, wait=600, sleep=time.sleep, now=time.time, gap=TKGM_GAP
     return lease
 
 
-def daily(region_key, store, *, scan=None, emlakjet_=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, nearby_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
+def daily(region_key, store, *, scan=None, emlakjet_=None, hepsiemlak_=None, enrich_=None, outlines_=None, sit=None, read=None, trees_=None, nearby_=None, road_=None, rank_=None, road_cap=DAILY_ROAD,
           read_cap=DAILY_READ, blocks=BLOCKS, report=REPORT, now=time.time, reset=None, crit=None, later=False):
     """One round of the olive channel: new listings, their parcels, sit, the seller texts, a few road checks (best-ranked first), the
     ranking. Each source is used only when Datça has it free and this channel has no stop of its own on it. A step that fails is named in the
     report and the round goes on. `later`: the second part of a round, once the Mac is open (commands.region_daily). -> summary dict."""
-    from verda.agency import emlakjet, nearby, regions, says, trees
+    from verda.agency import emlakjet, hepsiemlak, nearby, regions, says, trees
     from verda.agency.parcel_bridge import RegionFetcher
     own = channel_blocked(blocks)
     out = {'region': region_key, 'at': now(), 'skipped': {}, **({'later': True} if later else {})}
@@ -996,7 +1004,7 @@ def daily(region_key, store, *, scan=None, emlakjet_=None, enrich_=None, outline
     def stop(resource, reason):
         if reason and reason.startswith('ucbp_'):
             return                                   # the platform's own state is not a stop of TKGM
-        if reason and reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_', 'emlakjet_http_', 'emlakjet_captcha')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
+        if reason and reason.startswith(('tkgm_http_', 'tkgm_extension_blocked_', 'says_http_', 'open_meteo_http_', 'esri_http_', 'overpass_http_', 'emlakjet_http_', 'emlakjet_captcha', 'hepsiemlak_http_', 'hepsiemlak_captcha')) or reason and any(c in reason for c in ('403', '429', 'captcha')):
             block_channel(resource, reason, path=blocks, now=now)
             own[resource] = {"reason": reason}  # skip subsequent steps in this round too
     if not later and free('sahibinden'):
@@ -1006,6 +1014,10 @@ def daily(region_key, store, *, scan=None, emlakjet_=None, enrich_=None, outline
         result = attempt('emlakjet', emlakjet_ or (lambda: emlakjet.scan(region_key, db=regions.region_db(store.path))), {})
         out['emlakjet'] = {k: result.get(k) for k in ('cards_matched', 'details_read', 'details_wanted', 'gone', 'stopped')}
         stop('emlakjet', result.get('stopped'))
+    if not later and free('hepsiemlak'):
+        result = attempt('hepsiemlak', hepsiemlak_ or (lambda: hepsiemlak.scan(region_key, db=regions.region_db(store.path))), {})
+        out['hepsiemlak'] = {k: result.get(k) for k in ('cards_matched', 'details_read', 'details_wanted', 'gone', 'stopped')}
+        stop('hepsiemlak', result.get('stopped'))
     lease = tkgm_lease(store)
     # Parcels by number come from the national platform first (parcel_bridge), so they go on while TKGM itself is stopped; the road check cannot.
     # While the slow road runner is at work TKGM is left to it: this round asks the platform only, and the runner takes what stays open.
@@ -1149,8 +1161,8 @@ def outlines(region_key, *, db=None, ring=parcel_ring, limit=80):
     return {'fetched': fetched, 'stopped': stopped}
 
 
-SKIP_WORDS = {'sahibinden': 'Sahibinden', 'emlakjet': 'Emlakjet', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
-STEP_WORDS = {'scan': 'ilan taraması', 'emlakjet': 'Emlakjet taraması', 'enrich': 'yeni parseller', 'outlines': 'parsel sınırları', 'sit': 'sit kontrolü', 'read': 'ilan metinleri', 'trees': 'ağaç sayımı',
+SKIP_WORDS = {'sahibinden': 'Sahibinden', 'emlakjet': 'Emlakjet', 'hepsiemlak': 'Hepsiemlak', 'tkgm': 'TKGM', 'says': 'sit haritası', 'esri': 'uydu görüntüsü (Esri)', 'overpass': 'harita verisi (OpenStreetMap)'}
+STEP_WORDS = {'scan': 'ilan taraması', 'emlakjet': 'Emlakjet taraması', 'hepsiemlak': 'Hepsiemlak taraması', 'enrich': 'yeni parseller', 'outlines': 'parsel sınırları', 'sit': 'sit kontrolü', 'read': 'ilan metinleri', 'trees': 'ağaç sayımı',
               'nearby': 'ocak ve türbin kontrolü', 'rank': 'puanlama', 'road': 'yol kontrolü'}
 SIT_WORDS = {'says_password_wanted': 'e-Devlet oturumu kapalıydı', 'says_consent_changed': 'e-Devlet’in onay ekranı değişmiş, kararı senin',
              'says_key_refused': 'Bakanlık oturumu kabul etmedi', 'says_sign_in_timeout': 'giriş sayfası açılmadı', 'says_browser_unavailable': 'Chrome’a ulaşılamadı',
@@ -1185,6 +1197,10 @@ def report_text(out):
     if ej and any(ej.get(k) for k in ('details_read', 'gone', 'stopped')):
         lines.append(f"Emlakjet yeni/değişen ilan detayı: {ej.get('details_read') or 0}" + (f", kalkan ilan: {ej['gone']}" if ej.get('gone') else '')
                      + (f" (durdu: {ej['stopped']})" if ej.get('stopped') else ''))
+    he = out.get('hepsiemlak') or {}
+    if he and any(he.get(k) for k in ('details_read', 'gone', 'stopped')):
+        lines.append(f"Hepsiemlak yeni/değişen ilan detayı: {he.get('details_read') or 0}" + (f", kalkan ilan: {he['gone']}" if he.get('gone') else '')
+                     + (f" (durdu: {he['stopped']})" if he.get('stopped') else ''))
     near = (out.get('nearby') or {}).get('near_quarry') or []
     if near:
         lines.append(f"2 km içinde açık ocak/maden olan parsel: {len(near)}")
@@ -1367,11 +1383,12 @@ def _has_table(db, name):
 
 PHOTO = re.compile(r'^https://i0\.shbdn\.com/photos/[\w/]+/(x5|thmb)_(\w+)\.(jpg|jpeg|png|webp|avif)$')
 EJ_PHOTO = re.compile(r'^https://imaj\.emlakjet\.com/(?:(resize/\d+/\d+)/)?listing/(\d+/[\w-]+)\.(jpg|jpeg|png|webp)$')
+HE_PHOTO = re.compile(r'^https://hecdn\d*\.hemlak\.com/(?:(mnresize/\d+/\d+)/)?(ds\d+/[\w/-]+)\.(jpg|jpeg|png|webp)$')
 
 
 def photos_of(row, limit=12):
-    """The listing's own photos as Sahibinden or Emlakjet serves them: [{'thumb', 'full'}], one per picture, in the listing's order. Only the
-    site's photo host is passed on; a picture known only as a thumbnail is shown as both."""
+    """The listing's own photos as Sahibinden, Emlakjet or Hepsiemlak serves them: [{'thumb', 'full'}], one per picture, in the listing's order.
+    Only the site's photo host is passed on; a picture known only as a thumbnail is shown as both."""
     seen, out = {}, []
     for source in ((row.get('detail') or {}).get('photos'), (row.get('card') or {}).get('photos')):
         for url in source or []:
@@ -1381,9 +1398,13 @@ def photos_of(row, limit=12):
                 key, kind = f'shb:{m[2]}', 'full' if m[1] == 'x5' else 'thumb'
             else:
                 ej = EJ_PHOTO.match(text)
-                if not ej:
-                    continue
-                key, kind = f'ej:{ej[2]}', 'thumb' if ej[1] else 'full'
+                if ej:
+                    key, kind = f'ej:{ej[2]}', 'thumb' if ej[1] else 'full'
+                else:
+                    he = HE_PHOTO.match(text)
+                    if not he:
+                        continue
+                    key, kind = f'he:{he[2]}', 'full'
             entry = seen.get(key)
             if entry is None:
                 entry = seen[key] = {'thumb': None, 'full': None}

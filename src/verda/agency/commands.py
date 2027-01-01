@@ -89,6 +89,11 @@ def add_commands(parser, commands):
     region_ej.add_argument('--town', action='append', help='Only these towns (repeatable)')
     region_ej.add_argument('--no-details', action='store_true')
     region_ej.add_argument('--limit', type=int, default=120, help='Maximum detail pages to read in one run')
+    region_he = commands.add_parser('agency-region-hepsiemlak', help='Read-only Hepsiemlak olive-grove scan via Chrome background tab (stored under he:<id>)')
+    region_he.add_argument('--region', choices=['latmos'], default='latmos')
+    region_he.add_argument('--town', action='append', help='Only these towns (repeatable)')
+    region_he.add_argument('--no-details', action='store_true')
+    region_he.add_argument('--limit', type=int, default=120, help='Maximum detail pages to read in one run')
     says_login = commands.add_parser('agency-says-login', help="Open the ministry's sit map through e-Devlet, read the whole layer now and renew both copies")
     says_login.add_argument('--resume', action='store_true', help='When it works, reopen a stopped sit source')
     enrich = commands.add_parser('agency-region-enrich', help="TKGM parcel and terrain for a region's listings (region store only)")
@@ -110,7 +115,7 @@ def add_commands(parser, commands):
     daily = commands.add_parser('agency-region-daily', help="The olive channel's daily round (scan, parcels, sit, texts, a few road checks, rank); uses a source only when Datça has it free")
     daily.add_argument('--region', choices=['latmos'], default='latmos')
     daily.add_argument('--road', type=int, help='Road checks this round (default: all; 0 = none)')
-    daily.add_argument('--resume', action='append', choices=['tkgm', 'says', 'sahibinden', 'emlakjet', 'esri', 'overpass'], help="The owner's yes: lift this channel's own stop on a source")
+    daily.add_argument('--resume', action='append', choices=['tkgm', 'says', 'sahibinden', 'emlakjet', 'hepsiemlak', 'esri', 'overpass'], help="The owner's yes: lift this channel's own stop on a source")
     daily.add_argument('--no-wait', action='store_true', help='Do not wait for the Mac to be unlocked when a login is still needed for the rest')
     daily.add_argument('--rest', action='store_true', help='Only what needs a login: parcels, sit, roads and the ranking (no listing scan)')
     region_trees = commands.add_parser('agency-region-trees', help="Count the tree crowns of a region's parcels from Esri satellite imagery (information, no points)")
@@ -213,6 +218,10 @@ def run(args):
         from verda.agency import emlakjet, regions
         return emlakjet.scan(args.region, db=regions.region_db(store.path), towns=args.town,
                              read_details=not args.no_details, max_details=args.limit)
+    if command == 'agency-region-hepsiemlak':
+        from verda.agency import hepsiemlak, regions
+        return hepsiemlak.scan(args.region, db=regions.region_db(store.path), towns=args.town,
+                               read_details=not args.no_details, max_details=args.limit)
     if command == 'agency-scan':
         from verda.agency.discovery import run_scan
         from verda.agency.jev import run_worker

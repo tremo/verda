@@ -147,6 +147,7 @@ def test_daily_stops_only_emlakjet_channel_and_board_flags_cross_site_duplicates
     out = olive.daily('latmos', store, blocks=blocks, report=None,
                       scan=lambda: {'details_read': 0, 'gone': 0, 'stopped': None},
                       emlakjet_=lambda: {'cards_matched': 0, 'details_read': 0, 'gone': 0, 'stopped': 'emlakjet_http_403'},
+                      hepsiemlak_=lambda: {},
                       enrich_=lambda: {'enriched': 0}, outlines_=lambda: {'fetched': 0}, sit=lambda: {'checked': 0},
                       read=lambda: {}, trees_=lambda: {}, nearby_=lambda: {}, road_=lambda o: {'checked': 0},
                       rank_=lambda: ([], None))
@@ -156,7 +157,7 @@ def test_daily_stops_only_emlakjet_channel_and_board_flags_cross_site_duplicates
 
     # Second round skips emlakjet until resumed
     out2 = olive.daily('latmos', store, blocks=blocks, report=None,
-                       scan=lambda: {}, emlakjet_=lambda: pytest.fail('should stay skipped'),
+                       scan=lambda: {}, emlakjet_=lambda: pytest.fail('should stay skipped'), hepsiemlak_=lambda: {},
                        enrich_=lambda: {'enriched': 0}, outlines_=lambda: {'fetched': 0}, sit=lambda: {'checked': 0},
                        read=lambda: {}, trees_=lambda: {}, nearby_=lambda: {}, road_=lambda o: {'checked': 0},
                        rank_=lambda: ([], None))

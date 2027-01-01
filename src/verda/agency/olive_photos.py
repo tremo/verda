@@ -73,8 +73,23 @@ def select_photos(photos, limit=MAX_PHOTOS):
     return picks
 
 
+def _referer_for(url):
+    host = (url or '').lower()
+    if 'imaj.emlakjet.com' in host:
+        return 'https://www.emlakjet.com/'
+    if 'hemlak.com' in host:
+        return 'https://www.hepsiemlak.com/'
+    if 'shbdn.com' in host:
+        return 'https://www.sahibinden.com/'
+    return None
+
+
 def _fetch_bytes(url, timeout=DOWNLOAD_TIMEOUT):
-    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept': 'image/*,*/*;q=0.8'})
+    headers = {'User-Agent': USER_AGENT, 'Accept': 'image/*,*/*;q=0.8'}
+    ref = _referer_for(url)
+    if ref:
+        headers['Referer'] = ref
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return response.read()
 

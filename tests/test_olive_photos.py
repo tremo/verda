@@ -19,6 +19,8 @@ def test_select_photos_keeps_first_last_and_spreads_evenly():
     gallery = [{'full': f'https://imaj.emlakjet.com/listing/90000001/p{i}.jpg'} for i in range(10)]
     picked = photos.select_photos(gallery, limit=4)
     assert len(picked) == 4 and picked[0].endswith('p0.jpg') and picked[-1].endswith('p9.jpg')
+    assert photos._referer_for('https://imaj.emlakjet.com/listing/1/a.jpg') == 'https://www.emlakjet.com/'
+    assert photos._referer_for('https://hecdn01.hemlak.com/ds01/a.jpg') == 'https://www.hepsiemlak.com/'
 
 
 def test_read_texts_works_before_enrich_extracts_parcel_and_enrich_uses_it(tmp_path):

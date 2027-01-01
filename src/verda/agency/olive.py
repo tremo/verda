@@ -762,6 +762,21 @@ def sale_trees(card, land):
     return trees, 'tapu kaydındaki sayı' + (f', dönümde {trees / (official / DONUM):.1f}' if official else '')
 
 
+def _small_single_parcel(card, land, spec):
+    """True when the verified official area is under 15 dönüm (for a ≥20d search) AND it is NOT a multi-parcel sale:
+    either the listed area agrees with the small parcel, or listed/official is a Turkish decimal-shift typo (~10x, ~100x, ~1000x)."""
+    if spec.get('min_area_m2', 0) < 20_000 or (land or {}).get('tkgm') != 'found':
+        return False
+    official = (land or {}).get('official_area_m2')
+    if not official or official >= 15_000:
+        return False
+    listed = (card or {}).get('area_m2')
+    if not listed or listed <= 1.2 * official:
+        return True
+    ratio = listed / official
+    return any(lo <= ratio <= hi for lo, hi in ((8.5, 11.5), (85.0, 115.0), (850.0, 1150.0)))
+
+
 def _area_typo_suspect(card, land):
     """True when an unverified listing has an implausibly huge area (>100 dönüm) with a tiny unit price (<15 TL/m²),
     typically a Turkish decimal/dot entry typo (e.g. 5.017,00 m² entered as 501.700 m²)."""
@@ -847,9 +862,11 @@ def score(row, spec, crit, climate, median_m2):
         excluded = f'elendi: hisseli satış ({shared})'
         flags.append({'tone': 'bad', 'text': excluded + ' (kayıt duruyor, listede yok)'})
     official_m2 = land.get('official_area_m2')
-    if land.get('tkgm') == 'found' and official_m2 and spec.get('min_area_m2', 0) >= 20_000 and official_m2 < 15_000:
+    if _small_single_parcel(card, land, spec):
         excluded = excluded or f'elendi: tapu alanı {official_m2 / DONUM:.1f} dönüm (15 dönüm altı)'
         flags.append({'tone': 'bad', 'text': f'elendi: tapu alanı {official_m2 / DONUM:.1f} dönüm (15 dönüm altı, kayıt duruyor)'})
+    elif land.get('tkgm') == 'found' and official_m2 and spec.get('min_area_m2', 0) >= 20_000 and official_m2 < 15_000 and card.get('area_m2'):
+        flags.append({'tone': 'warn', 'text': f'tek parsel tapusu {official_m2 / DONUM:.1f} dönüm, ilan {card["area_m2"] / DONUM:.1f} dönüm: çoklu parsel olabilir'})
     for area_hit in ((land.get('says') or {}).get('areas') or []):
         status = area_hit.get('status')
         degree = _degree(status)
@@ -898,8 +915,7 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
     rows = [_load(r) for r in db.execute('SELECT listing_id, town, card, detail, land FROM region_listings WHERE region=? AND gone=0', (region_key,))]
     per_m2 = [r['card']['price_tl'] / a for r in rows if r['card'] and r['card'].get('price_tl')
               and not _area_typo_suspect(r['card'], r['land'])
-              and not (spec.get('min_area_m2', 0) >= 20_000 and (r['land'] or {}).get('tkgm') == 'found'
-                       and ((r['land'] or {}).get('official_area_m2') or 0) < 15_000)
+              and not _small_single_parcel(r['card'], r['land'], spec)
               for a in [sale_area(r['card'], r['land'] or {})[0]] if a]
     median_m2 = median(per_m2) if per_m2 else None
     stopped, out, budget = climate_blocked() and climate_blocked()['reason'], [], _Budget()

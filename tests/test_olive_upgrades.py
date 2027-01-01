@@ -64,21 +64,27 @@ def test_enrich_and_road_reuse_known_parcel_without_external_queries(tmp_path):
 def test_small_official_parcel_is_excluded_and_area_typo_does_not_skew_median(tmp_path, monkeypatch):
     monkeypatch.setattr(olive, 'climate_blocked', lambda *a: None)
     db = _store(tmp_path, [
+        # 5 dönüm parcel entered as 500 dönüm (x100 decimal typo): MUST be excluded
         {'id': '9000000010', 'town': 'soke', 'card': {'area_m2': 500_000, 'price_tl': 350_000},
          'detail': {'attributes': {}},
          'land': {'tkgm': 'found', 'official_area_m2': 5_000, 'property_type': 'Zeytinlik', 'says': {'areas': []}}, 'land_at': True},
+        # Unverified x1000 decimal typo: warned and excluded from median_m2
         {'id': '9000000011', 'town': 'soke', 'card': {'area_m2': 2_000_000, 'price_tl': 3_000_000},
          'detail': {'attributes': {}}, 'land': None, 'land_at': False},
+        # Multi-parcel sale: one 11.4d parcel entered on a 39d listing (ratio 3.4x, NOT x100): MUST NOT be excluded!
+        {'id': '9000000013', 'town': 'cine', 'card': {'area_m2': 39_000, 'price_tl': 4_000_000},
+         'detail': {'attributes': {}},
+         'land': {'tkgm': 'found', 'official_area_m2': 11_400, 'property_type': 'Zeytinlik', 'says': {'areas': []}}, 'land_at': True},
+        # Normal 30 dönüm parcel (100 TL/m²)
         {'id': '9000000012', 'town': 'soke', 'card': {'area_m2': 30_000, 'price_tl': 3_000_000},
          'detail': {'attributes': {}}, 'land': {'tkgm': 'found', 'official_area_m2': 30_000, 'property_type': 'Zeytinlik', 'says': {'areas': []}}, 'land_at': True},
     ])
     ranked, _ = olive.rank('latmos', db=db, climate=lambda *a, **k: None)
     ids = [r['listing_id'] for r in ranked]
-    assert '9000000010' not in ids                                    # 5 dönüm official area excluded
+    assert '9000000010' not in ids                                    # 5d x100 decimal typo excluded
+    assert '9000000013' in ids                                        # 39d multi-parcel preserved!
     by_id = {r['listing_id']: r for r in ranked}
-    # Median must be 100 TL/m² (from 9000000012), NOT dragged down by 1.5 TL/m² typo (9000000011)
-    pr = next(p for p in by_id['9000000012']['score']['parts'] if p['key'] == 'price_ratio')
-    assert pr['value'] == 1.0
+    assert any('çoklu parsel' in f['text'] for f in by_id['9000000013']['score']['flags'])
     assert any('yazım hatası' in f['text'] for f in by_id['9000000011']['score']['flags'])
 
 

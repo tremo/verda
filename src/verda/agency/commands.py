@@ -487,10 +487,12 @@ def region_rank(args, *, enrich=None, sit=None, rank=None, out=print):
         except (ResourceBlocked, TransientToolError) as blocked:
             notes.append(f'Sit katmanına bakılamadı: {olive.sit_reason(blocked)}')
     rows, stopped = (rank or olive.rank)(args.region)
+    rows = olive.dedupe_by_parcel(rows)
     if stopped:
         notes.append(f'İklim verisi durdu: {stopped} (kalanlar iklimsiz puanlandı)')
     if args.json:
-        out(json.dumps([{'listing_id': r['listing_id'], **r['score'], 'climate': r.get('climate')} for r in rows[:args.top]], ensure_ascii=False, indent=1))
+        out(json.dumps([{'listing_id': r['listing_id'], **r['score'], 'climate': r.get('climate'),
+                         **({'also': r['also']} if r.get('also') else {})} for r in rows[:args.top]], ensure_ascii=False, indent=1))
     else:
         for note in notes:
             out(note)

@@ -940,6 +940,10 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
     return out, stopped
 
 
+SOURCE_LABELS = {'sahibinden': 'Sahibinden', 'emlakjet': 'Emlakjet', 'hepsiemlak': 'Hepsiemlak'}
+_SOURCE_ORDER = {'sahibinden': 0, 'hepsiemlak': 1, 'emlakjet': 2}
+
+
 def listing_source(listing_id):
     lid = str(listing_id or '')
     if lid.startswith('ej:'):
@@ -947,6 +951,34 @@ def listing_source(listing_id):
     if lid.startswith('he:'):
         return 'hepsiemlak'
     return 'sahibinden'
+
+
+def _canonical_parcel(url):
+    return str(url or '').strip().replace('/#ara/idari/', '/ara/idari/') or None
+
+
+def dedupe_by_parcel(rows):
+    """Collapse active listings that resolve to the exact same TKGM parcel into one entry, preserving all related
+    listings under `row['also']`. DB rows stay separate; reports and views show one clean entry per parcel."""
+    grouped, out = {}, []
+    for row in rows:
+        key = _canonical_parcel((row.get('land') or {}).get('parcel_url'))
+        if not key:
+            out.append(row)
+            continue
+        if key not in grouped:
+            entry = dict(row)
+            grouped[key] = entry
+            out.append(entry)
+        else:
+            primary = grouped[key]
+            primary.setdefault('also', []).append({
+                'id': row['listing_id'],
+                'source': listing_source(row['listing_id']),
+                'url': sahibinden_url(row),
+                'price_tl': (row.get('card') or {}).get('price_tl'),
+            })
+    return out
 
 
 def sahibinden_url(row):
@@ -1008,8 +1040,11 @@ def line(i, row):
     bits += [f'⭐ {f["text"]}' for f in s['flags'] if f['tone'] == 'good']
     bits += [f'🔴 {f["text"]}' for f in s['flags'] if f['tone'] == 'bad']
     bits.append(f"TKGM {land['parcel_url']}" if land.get('parcel_url') else 'TKGM yok')
-    label = {'emlakjet': 'Emlakjet', 'hepsiemlak': 'Hepsiemlak'}.get(listing_source(row.get('listing_id')), 'Sahibinden')
-    bits.append(f'{label} {sahibinden_url(row)}')
+    label = SOURCE_LABELS.get(listing_source(row.get('listing_id')), 'Sahibinden')
+    also = row.get('also') or []
+    extra_sources = list(dict.fromkeys(SOURCE_LABELS.get(a.get('source'), a.get('source') or '') for a in also if a.get('source')))
+    suffix = f" ({', '.join('+' + s for s in extra_sources)})" if extra_sources else ''
+    bits.append(f'{label} {sahibinden_url(row)}{suffix}')
     return ' · '.join(bits)
 
 
@@ -1207,7 +1242,7 @@ def daily(region_key, store, *, scan=None, emlakjet_=None, hepsiemlak_=None, enr
         stop('tkgm', result.get('stopped'))
         if result.get('checked'):
             rows = ranked()
-    out['top'] = [line(i, r) for i, r in enumerate(rows[:10], 1)]
+    out['top'] = [line(i, r) for i, r in enumerate(dedupe_by_parcel(rows)[:10], 1)]
     if report:
         write_report(out, path=report)
     return out
@@ -1281,7 +1316,7 @@ def road_rest(region_key, store, *, road_=None, rank_=None, road_cap=DAILY_ROAD,
             block_channel('tkgm', reason, path=blocks, now=now)
         if (out.get('road') or {}).get('checked'):
             rows = ranked()
-    out['top'] = [line(i, r) for i, r in enumerate(rows[:10], 1)]
+    out['top'] = [line(i, r) for i, r in enumerate(dedupe_by_parcel(rows)[:10], 1)]
     if report:
         write_report(out, path=report)
     return out
@@ -1463,19 +1498,34 @@ def board(region_key, *, db=None, limit=200):
             'variety': ((land.get('said') or {}).get('variety') or {}).get('value'),
             'centre': centre_of(land), 'ring': ring_of(land),
         })
-    by_parcel = {}
+    by_parcel, merged = {}, []
     for item in rows:
-        if item.get('tkgm'):
-            by_parcel.setdefault(item['tkgm'], []).append(item)
+        key = _canonical_parcel(item.get('tkgm'))
+        if not key:
+            merged.append(item)
+        else:
+            by_parcel.setdefault(key, []).append(item)
     for group in by_parcel.values():
-        if len(group) > 1 and len({item['source'] for item in group}) > 1:
-            for item in group:
-                others = [o['id'] for o in group if o['id'] != item['id'] and o['source'] != item['source']]
-                if others:
-                    item['flags'].append({'tone': 'warn', 'text': 'Aynı parsel başka sitede de ilanda: ' + ', '.join(others)})
-    rows.sort(key=lambda r: -r['score'])
+        group.sort(key=lambda r: (
+            0 if r['decision'] == 'shortlist' else 1,
+            0 if r['decision'] != 'excluded' else 1,
+            -r['score'],
+            _SOURCE_ORDER.get(r['source'], 9),
+        ))
+        primary, others = group[0], group[1:]
+        if others:
+            primary['also'] = [
+                {'id': o['id'], 'source': o['source'], 'url': o['sahibinden'], 'price_tl': o['price_tl']}
+                for o in others
+            ]
+            if not primary.get('photo_review'):
+                primary['photo_review'] = next((o['photo_review'] for o in others if o.get('photo_review')), None)
+            if not primary.get('photos'):
+                primary['photos'] = next((o['photos'] for o in others if o.get('photos')), [])
+        merged.append(primary)
+    merged.sort(key=lambda r: -r['score'])
     scan = db.execute('SELECT max(finished_at) FROM region_scans WHERE region=?', (region_key,)).fetchone()[0] if _has_finished(db) else None
-    return {'region': region_key, 'label': spec['label'], 'count': len(rows), 'rows': rows[:limit], 'lastScanAt': scan}
+    return {'region': region_key, 'label': spec['label'], 'count': len(merged), 'rows': merged[:limit], 'lastScanAt': scan}
 
 
 def centre_of(land):

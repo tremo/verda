@@ -164,23 +164,37 @@ def test_daily_stops_only_emlakjet_channel_and_board_flags_cross_site_duplicates
     assert out2['skipped']['emlakjet'] == 'channel_stop:emlakjet_http_403'
     assert 'Emlakjet kullanılmadı' in olive.report_text(out2)
 
-    # Board shows source, Emlakjet URL, and flags cross-site duplicate parcel
+    # Board collapses cross-site duplicate parcel into one row and attaches related portal under `also`
     db = regions.region_db(store.path)
     parcel = 'https://parselsorgu.tkgm.gov.tr/#ara/idari/1/101/5'
     score = json.dumps({'total': 70.0, 'known_max': 90, 'flags': [], 'penalties': [], 'unknown': [], 'parts': []})
-    for lid, url in (('9000000010', 'https://www.sahibinden.com/ilan/x-9000000010/detay'),
-                     ('ej:90000001', 'https://www.emlakjet.com/ilan/ornek-90000001')):
+    for lid, url, land_extra in (
+        ('9000000010', 'https://www.sahibinden.com/ilan/x-9000000010/detay', {}),
+        ('ej:90000001', 'https://www.emlakjet.com/ilan/ornek-90000001', {'photo_review': {'summary': 'İri ağaçlar'}}),
+    ):
         db.execute('INSERT INTO region_listings(region, listing_id, town, card, land, score, score_at, gone) VALUES(?,?,?,?,?,?,?,0)',
                    ('latmos', lid, 'cine', json.dumps({'url': url, 'price_tl': 4_000_000.0, 'area_m2': 30_000.0}),
-                    json.dumps({'parcel_url': parcel, 'parcel_key': '101/5'}), score, 1.0))
+                    json.dumps({'parcel_url': parcel, 'parcel_key': '101/5', **land_extra}), score, 1.0))
     db.commit()
     board = olive.board('latmos', db=db)
-    by_id = {r['id']: r for r in board['rows']}
-    assert by_id['ej:90000001']['source'] == 'emlakjet'
-    assert by_id['ej:90000001']['sahibinden'] == 'https://www.emlakjet.com/ilan/ornek-90000001'
-    assert any('9000000010' in f['text'] for f in by_id['ej:90000001']['flags'])
-    assert any('ej:90000001' in f['text'] for f in by_id['9000000010']['flags'])
-    line = olive.line(1, {'listing_id': 'ej:90000001', 'town': 'cine',
-                          'card': {'url': 'https://www.emlakjet.com/ilan/ornek-90000001', 'price_tl': 4_000_000.0, 'area_m2': 30_000.0},
-                          'land': {'parcel_url': parcel, 'parcel_key': '101/5'}, 'score': {'total': 70.0, 'flags': [], 'parts': []}})
-    assert 'Emlakjet https://www.emlakjet.com/ilan/ornek-90000001' in line
+    assert board['count'] == 1 and len(board['rows']) == 1
+    primary = board['rows'][0]
+    assert primary['id'] == '9000000010' and primary['source'] == 'sahibinden'
+    assert primary['also'] == [{'id': 'ej:90000001', 'source': 'emlakjet', 'url': 'https://www.emlakjet.com/ilan/ornek-90000001', 'price_tl': 4_000_000.0}]
+    assert primary['photo_review'] == {'summary': 'İri ağaçlar'}
+
+    # dedupe_by_parcel + line formats (+Emlakjet, +Hepsiemlak) on one line
+    deduped = olive.dedupe_by_parcel([
+        {'listing_id': '9000000010', 'town': 'cine',
+         'card': {'url': 'https://www.sahibinden.com/ilan/x-9000000010/detay', 'price_tl': 4_000_000.0, 'area_m2': 30_000.0},
+         'land': {'parcel_url': parcel, 'parcel_key': '101/5'}, 'score': {'total': 70.0, 'flags': [], 'parts': []}},
+        {'listing_id': 'ej:90000001', 'town': 'cine',
+         'card': {'url': 'https://www.emlakjet.com/ilan/ornek-90000001', 'price_tl': 4_000_000.0, 'area_m2': 30_000.0},
+         'land': {'parcel_url': parcel, 'parcel_key': '101/5'}, 'score': {'total': 68.0, 'flags': [], 'parts': []}},
+        {'listing_id': 'he:90001-101', 'town': 'cine',
+         'card': {'url': 'https://www.hepsiemlak.com/x/90001-101', 'price_tl': 4_000_000.0, 'area_m2': 30_000.0},
+         'land': {'parcel_url': parcel.replace('/#ara/', '/ara/'), 'parcel_key': '101/5'}, 'score': {'total': 67.0, 'flags': [], 'parts': []}},
+    ])
+    assert len(deduped) == 1 and [a['source'] for a in deduped[0]['also']] == ['emlakjet', 'hepsiemlak']
+    line = olive.line(1, deduped[0])
+    assert 'Sahibinden https://www.sahibinden.com/ilan/x-9000000010/detay (+Emlakjet, +Hepsiemlak)' in line

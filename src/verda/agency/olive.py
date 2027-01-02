@@ -816,6 +816,11 @@ def score(row, spec, crit, climate, median_m2):
     if elevation is not None and band:
         share = 1.0 if band[0] <= elevation <= band[1] else 0.5 if soft and soft[0] <= elevation <= soft[1] else 0.0
     _part(parts, 'land', 'elevation', c['elevation'], share, elevation, f'{band[0]}-{band[1]} m' if band else None)
+    frost = (climate or {}).get('frost_days')
+    if frost is not None and frost >= 3.0:
+        flags.append({'tone': 'bad', 'text': f"yüksek kış donu riski (2040'larda yılda {frost:.1f} gün ≤ -7 °C)"})
+    elif frost is not None and frost >= 1.0:
+        flags.append({'tone': 'warn', 'text': f"kış donu takibi (2040'larda yılda {frost:.1f} gün ≤ -7 °C, yeni fidanlara dikkat)"})
     info.append({'key': 'slope_pct', 'label': 'eğim %', 'value': terrain.get('slope_pct')})       # shown, no points: the grove is planned for robots
     info.append({'key': 'aspect', 'label': 'bakı', 'value': terrain.get('faces') or ('düz' if terrain else None)})
     road_check = land.get('road') or {}
@@ -932,6 +937,22 @@ def rank(region_key, *, db=None, crit=None, climate=climate_at, now=time.time):
         db.execute('UPDATE region_listings SET score=?, score_at=? WHERE region=? AND listing_id=?',
                    (json.dumps({**row['score'], 'climate': clim}, ensure_ascii=False), now(), region_key, row['listing_id']))
         out.append(row)
+    # Also refresh stored score & climate for shortlisted listings that went off the portal (shown on dashboard).
+    shortlisted = {i for i, d in regions.decisions(db, region_key).items() if d == 'shortlist'}
+    if shortlisted:
+        gone_short = [_load(r) for r in db.execute('SELECT listing_id, town, card, detail, land FROM region_listings WHERE region=? AND gone=1', (region_key,))
+                      if r['listing_id'] in shortlisted]
+        for row in gone_short:
+            land = row['land'] or {}
+            clim = None
+            if land.get('centre'):
+                try:
+                    clim = climate(land['centre'][0], land['centre'][1], (land.get('terrain') or {}).get('elevation_m'), budget=budget)
+                except ResourceBlocked as blocked:
+                    stopped = str(blocked)
+            sc = score(row, spec, crit, clim, median_m2)
+            db.execute('UPDATE region_listings SET score=?, score_at=? WHERE region=? AND listing_id=?',
+                       (json.dumps({**sc, 'climate': clim}, ensure_ascii=False), now(), region_key, row['listing_id']))
     db.commit()
     out = [r for r in out if not r['score'].get('excluded')]          # 1st/2nd degree sit and the like: kept in the store, off the list
     dropped = {i for i, d in regions.decisions(db, region_key).items() if d == 'excluded'}

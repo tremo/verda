@@ -55,8 +55,8 @@ REGIONS = {
                   'koycegiz': ('Muğla', 'Köyceğiz'), 'kavaklidere': ('Muğla', 'Kavaklıdere')},
         'max_price_tl': 9_000_000,
         'min_area_m2': 20_000,
-        'elevation_m': (200, 450),          # memecik quality band; 150-550 still counts in part
-        'elevation_soft_m': (150, 550),
+        'elevation_m': (200, 650),          # memecik quality + 2030-2050 heat-buffer band; 150-750 still counts in part
+        'elevation_soft_m': (150, 750),
         'bbox': '27.10,36.45,29.60,38.15',  # lon/lat box of the twenty towns (incl. northern Aydın Dağları), for the ministry's sit layer (says.region_check)
     },
 }

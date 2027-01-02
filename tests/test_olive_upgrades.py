@@ -155,3 +155,21 @@ def test_emlakjet_and_hepsiemlak_include_olive_titled_tarla_in_core_towns(tmp_pa
     res2 = hepsiemlak.scan('latmos', db=db, fetch=lambda u: he_pages[u], sleep=lambda s: None, towns=['cine'], read_details=False, include_land=True)
     assert res2['cards_matched'] == 1
     assert [r[0] for r in db.execute("SELECT listing_id FROM region_listings WHERE listing_id LIKE 'he:%'")] == ['he:90005-101']
+
+
+def test_elevation_band_covers_616m_and_frost_days_emit_warning_without_changing_points():
+    spec, crit = regions.region('latmos'), olive.criteria()
+    base = {'listing_id': '9000000099', 'town': 'cine', 'card': {'price_tl': 3_000_000, 'area_m2': 30_000},
+            'detail': {'attributes': {'tapu durumu': 'Müstakil Tapulu'}},
+            'land': {'tkgm': 'found', 'official_area_m2': 30_000, 'property_type': 'Zeytinlik',
+                     'says': {'areas': []}, 'terrain': {'elevation_m': 616, 'slope_pct': 16}}}
+    s_mild = olive.score(base, spec, crit, {'frost_days': 1.6, 'heat40_days': 3.2}, 100.0)
+    s_hard = olive.score(base, spec, crit, {'frost_days': 4.7, 'heat40_days': 0.2}, 100.0)
+    elev = next(p for p in s_mild['parts'] if p['key'] == 'elevation')
+    assert elev['points'] == 3.0                                      # 616 m gets full elevation points in 200-650 m band
+    assert s_mild['total'] == s_hard['total']                         # climate still gives no points, only flags
+    assert any(f['tone'] == 'warn' and 'kış donu' in f['text'] for f in s_mild['flags'])
+    assert any(f['tone'] == 'bad' and 'yüksek kış donu' in f['text'] for f in s_hard['flags'])
+    high = {**base, 'land': {**base['land'], 'terrain': {'elevation_m': 1086, 'slope_pct': 25}}}
+    elev_high = next(p for p in olive.score(high, spec, crit, None, 100.0)['parts'] if p['key'] == 'elevation')
+    assert elev_high['points'] == 0.0                                 # 1086 m still gets 0 points
